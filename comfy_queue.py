@@ -352,14 +352,37 @@ def sampler_node(workflow):
 	return one_node(workflow, 'KSampler')
 
 
+# The sampler's negative input is written through the encoder's own text field.
+# Qwen-Image 2.1 encodes prompt and negative prompt in one node, so its negative
+# switch is `negative_prompt`; other graphs use a plain CLIPTextEncode.
+NEGATIVE_TEXT_INPUTS = {
+	'CLIPTextEncode': 'text',
+	'TextEncodeQwenImage21': 'negative_prompt',
+}
+
+
 def negative_slot(workflow):
-	"""The CLIPTextEncode wired into KSampler.negative, if it takes raw text."""
+	"""The negative text input wired into KSampler.negative: (node, input name).
+
+	Returns (None, None) when the negative branch is not a text encoder that
+	takes raw text (zeroed conditioning, the positive encoder's second output on
+	a video graph, ...), so --negative stays a no-op instead of corrupting it.
+	"""
 	link = sampler_node(workflow)['inputs'].get('negative') or []
 	node = workflow.get(str(link[0]) if link else '')
-	if node and node.get('class_type') == 'CLIPTextEncode':
-		if isinstance(node['inputs'].get('text'), str):
-			return node
-	return None
+	if node:
+		name = NEGATIVE_TEXT_INPUTS.get(node.get('class_type'))
+		if name and isinstance(node['inputs'].get(name), str):
+			return node, name
+	return None, None
+
+
+def image_saver(workflow):
+	"""The node that writes a still image; advanced exports keep png options."""
+	found = (nodes_of(workflow, 'SaveImage') or nodes_of(workflow, 'SaveImageAdvanced'))
+	if not found:
+		raise SystemExit('workflow has no SaveImage node')
+	return found[0][1]
 
 
 def apply_override(workflow, spec):
@@ -444,9 +467,9 @@ def patch_graph(template, job, args):
 		if node_id is not None:
 			workflow[node_id]['inputs'][name] = False
 
-	negative = None if video else negative_slot(workflow)
+	negative, negative_key = (None, None) if video else negative_slot(workflow)
 	if negative is not None and args.negative is not None:
-		negative['inputs']['text'] = args.negative
+		negative['inputs'][negative_key] = args.negative
 
 	resolution = nodes_of(workflow, 'ResolutionSelector')
 	if resolution and args.size is None:
@@ -467,8 +490,8 @@ def patch_graph(template, job, args):
 				inputs['width'], inputs['height'] = width, height
 
 	stem = job.get('item_id') or Path(job['target']).stem
-	one_node(workflow, 'SaveVideo' if video else 'SaveImage')['inputs']['filename_prefix'] = \
-		f'{args.prefix}/{job["situation"]}/{stem}'
+	saver = one_node(workflow, 'SaveVideo') if video else image_saver(workflow)
+	saver['inputs']['filename_prefix'] = f'{args.prefix}/{job["situation"]}/{stem}'
 
 	for spec in args.set or ():
 		apply_override(workflow, spec)

@@ -70,13 +70,17 @@ gallery with zero setup. Fields:
 Create a new game with `python3 new_project.py <name>` (see
 [`projects/README.md`](projects/README.md) for the caption Markdown format).
 
-## The three installed projects
+## The four installed projects
 
 | project | prompts | renders |
 | --- | --- | --- |
 | `gravity-trajectory` | `projects/gravity/` (18 + 5 caption packs) | `output/gravity/` |
 | `arc-steam` | `projects/arc-steam/prompts.md` (18 captions) | `output/arc-steam/` |
 | `kerot` | `projects/kerot/prompts.md` (17 captions) | `output/kerot/` |
+| `seamless-textures` | `projects/textures/prompts.md` (12 tileable materials) | `output/textures/` |
+
+`seamless-textures` is the generator's own material pack, not a game: its
+recipe and tiling notes live in [`skills/seamless-textures/`](skills/seamless-textures/SKILL.md).
 
 The game repos keep their own prompts: `gravity-trajectory/photos/prompts.md`,
 `arc-steam`'s prompt pack, and `KeRot-minigame/img/prompts.md`. The copies in
@@ -92,6 +96,29 @@ everything else stays as exported. Every JSON in the directory is picked up
 automatically — export a new graph from ComfyUI, drop it in, done. Nodes are
 located by `class_type`, never by exported node ids, so re-exporting does not
 break the scripts.
+
+| workflow | model | notes |
+| --- | --- | --- |
+| `image_krea2_turbo_t2i_int8` | Krea 2 Turbo (int8) | 8 steps, CFG 1, prompt refiner on |
+| `image_moss_image_t2i` | MOSS-Image SFT (int8) | 25 steps, CFG 2.5, refiner and optional SLG |
+| `image_qwen_image_2_1_t2i` | Qwen-Image 2.1 (int8) | 25 steps, `TextEncodeQwenImage21` with a negative prompt, KV cache, 2K-capable, optional PE step off |
+| `image_z_image_turbo` | Z-Image Turbo | 8 steps, CFG 1, ResolutionSelector |
+| `image_z_image_turbo_seamless_t2i` | Z-Image Turbo + tiling | 16 steps; **needs [ComfyUI-Universal-Seamless-Tiles](https://github.com/OliverCrosby/ComfyUI-Universal-Seamless-Tiles)** for `SeamlessTileModelDiT` / `MakeCircularVAEDiT` |
+| `video_minimax_pika_h3_flex_t2v_api` | MiniMax H3 + Pika LoRA | video, ManualSigmas |
+| `audio_stable_audio_3_medium_api` | Stable Audio 3 Medium | audio, SFX / instrument / music |
+| `audio_yue2_text2music_api` | YuE2 3B (int8) | audio, style + lyrics |
+
+The Krea 2, MOSS-Image, Qwen-Image 2.1 and Z-Image Turbo graphs are adapted
+from the [Comfy-Org workflow templates](https://github.com/Comfy-Org/workflow_templates)
+benchmarks: prompt text replaced by `##prompt`, benchmark LoRAs and seeds
+replaced by the repo's own defaults.
+
+A graph still needs the `##prompt` marker in the text node that should receive
+the caption. `--negative` is written to `CLIPTextEncode` or to
+`TextEncodeQwenImage21.negative_prompt`, and the saver may be `SaveImage` or
+`SaveImageAdvanced`. Model-specific prompt writing lives in
+[`skills/`](skills/README.md) — including how to export the MiniMax-H3-Image,
+ERNIE-Image and SenseNova U1.6 templates, which are not bundled as API graphs.
 
 ## CLI reference (comfy_queue.py)
 
@@ -131,6 +158,16 @@ The suite is fully offline: a fake ComfyUI server covers prompt parsing,
 template patching, video filtering, size/`--set` overrides, gallery slug and
 filename mapping, state roundtrip, project discovery, and queue/collect for
 image and video.
+
+### Seamless textures
+
+`projects/textures/` holds twelve tileable material captions (fabric, forest
+floor, ground, citrus rind, wood, stone, metal). The default graph is
+`image_z_image_turbo_seamless_t2i`, which needs the
+[ComfyUI-Universal-Seamless-Tiles](https://github.com/OliverCrosby/ComfyUI-Universal-Seamless-Tiles)
+custom node pack; without it, run `--workflow image_z_image_turbo` and fix the
+edges afterwards. The prompt recipe, the tile check and the PBR follow-up are
+in [`skills/seamless-textures/SKILL.md`](skills/seamless-textures/SKILL.md).
 
 ### Music generation
 

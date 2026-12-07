@@ -78,9 +78,34 @@ class GeneratorTests(unittest.TestCase):
 	def test_video_filtering_is_graph_based(self):
 		items = core.read_prompts(JOKE_MD)
 		jobs = core.make_jobs(items, settings(), list(core.WORKFLOWS))
-		self.assertEqual(len(jobs), 8)  # 3 captions x 2 image graphs + 2 video captions
+		image_graphs = [stem for stem, path in core.WORKFLOWS.items()
+			if core.workflow_media(json.loads(Path(path).read_text())) == 'image']
+		# 3 captions x every image graph + 2 video captions
+		self.assertEqual(len(jobs), 3 * len(image_graphs) + 2)
 		for job in jobs:
 			self.assertEqual(job['situation'] == 'video', 'video' in job['workflow'])
+
+	def test_negative_prompt_through_model_specific_encoders(self):
+		# Qwen-Image 2.1 encodes prompt and negative prompt in one node, and
+		# writes the image with SaveImageAdvanced.
+		qwen = json.loads((HERE / 'workflows' / 'image_qwen_image_2_1_t2i.json').read_text())
+		graph = core.patch_graph(qwen, dict(text='A poster.', seed=7,
+			target='art/poster.jpg', situation='art'), settings(negative='blurry, watermark'))
+		self.assertEqual(graph['459:452']['inputs']['negative_prompt'], 'blurry, watermark')
+		self.assertEqual(graph['459:452']['inputs']['prompt'][0], '459:472')
+		self.assertEqual(graph['461']['inputs']['filename_prefix'], 'test/art/poster')
+		# a zeroed negative branch is not a text encoder: --negative stays a no-op
+		krea = json.loads((HERE / 'workflows' / 'image_krea2_turbo_t2i_int8.json').read_text())
+		self.assertEqual(core.negative_slot(krea), (None, None))
+
+	def test_seamless_workflow_keeps_its_tiling_nodes(self):
+		seamless = json.loads((HERE / 'workflows' / 'image_z_image_turbo_seamless_t2i.json').read_text())
+		graph = core.patch_graph(seamless, dict(text='Seamless linen.', seed=9,
+			target='fabric/linen.png', situation='fabric'), settings())
+		self.assertEqual(graph['90']['class_type'], 'SeamlessTileModelDiT')
+		self.assertEqual(graph['57:3']['inputs']['model'], ['90', 0])
+		self.assertEqual(graph['57:8']['inputs']['vae'], ['91', 0])
+		self.assertEqual(graph['57:27']['inputs']['text'], 'Seamless linen.')
 
 	def test_size_and_raw_overrides(self):
 		graph = core.build(VIDEO_WF,

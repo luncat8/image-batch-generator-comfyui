@@ -1,0 +1,15 @@
+{
+	"name": "seamless-textures",
+	"prompts": ["textures/prompts.md"],
+	"workflows": "../workflows",
+	"output": "../output/textures",
+	"gallery_output": "../output/textures",
+	"prefix": "textures",
+	"default_workflow": "image_z_image_turbo_seamless_t2i",
+	"category_sizes": {
+		"fabric": ["1:1", 1.0],
+		"ground": ["1:1", 1.0],
+		"peel": ["1:1", 1.0],
+		"surface": ["1:1", 1.0]
+	}
+}
