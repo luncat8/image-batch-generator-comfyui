@@ -17,7 +17,13 @@ ComfyUI-MakeSeamlessTexture. Whatever graph you use, check the first tile at
 python3 comfy_queue.py --project projects/textures.json --list
 python3 comfy_queue.py --project projects/textures.json --situation fabric --wait
 python3 comfy_queue.py --project projects/textures.json --workflow image_z_image_turbo --wait
+python3 comfy_queue.py --project projects/textures.json --workflow moss_image_base --wait
 ```
+
+The MOSS-Image variants of these materials live in
+[`../textures-moss/prompts.md`](../textures-moss/prompts.md), which pairs with
+`image_moss_image_tile_control_seamless` (MOSS-LLLite V1 tile adapter) and
+`image_moss_image_seamless_t2i`.
 
 ## settings — Z-Image Turbo seamless
 

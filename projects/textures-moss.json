@@ -1,0 +1,15 @@
+{
+	"name": "textures-moss",
+	"prompts": ["textures-moss/prompts.md"],
+	"workflows": "../workflows",
+	"output": "../output/textures-moss",
+	"gallery_output": "../output/textures-moss",
+	"prefix": "textures",
+	"default_workflow": "image_moss_image_tile_control_seamless",
+	"category_sizes": {
+		"fabric": ["1:1", 1.0],
+		"ground": ["1:1", 1.0],
+		"peel": ["1:1", 1.0],
+		"surface": ["1:1", 1.0]
+	}
+}

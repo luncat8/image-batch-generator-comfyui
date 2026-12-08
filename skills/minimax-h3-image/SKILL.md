@@ -16,7 +16,7 @@ MiniMax-H3-Image is an open-weights 33.1B diffusion transformer, distilled to a 
 
 ## Graph and settings
 
-There is **no bundled H3 image workflow** in `workflows/` (only the Pika H3 Flex video graph). Use the ComfyUI template `MiniMax-H3-Image: Text to Image` (ComfyUI **0.45.0+**, template pack 0.11.104+), then save it with **Save (API format)** into `workflows/` and put the `##prompt` marker in its positive-prompt text node — the queue patches that node, the seed, the ResolutionSelector and the Save Image prefix, and nothing else.
+`image_minimax_h3_image_t2i.json` is the ComfyUI template `MiniMax-H3-Image: Text to Image` (**0.45.0+**, template pack 0.11.104+) saved in API format. `##prompt` sits on the user text node (`23:24`); the graph's own expander rewrites it and its `JsonExtractString` picks `expanded_caption` back out. `--no-refine` flips the If/Else at `23:22` and sends the caption verbatim. The queue patches prompt, seed, ResolutionSelector and the Save Image prefix, and nothing else. The Pika H3 Flex video graph is separate (`video_minimax_pika_h3_flex_t2v_api`).
 
 | Setting | Value | Note |
 | --- | --- | --- |

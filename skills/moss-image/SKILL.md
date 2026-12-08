@@ -16,17 +16,24 @@ MOSS-Image is OpenMOSS's open-weights 5B single-stream DiT. It was trained on ca
 
 ## Bundled graph settings
 
-`image_moss_image_t2i.json` runs `moss_image_sft_int8_convrot` with the `qwen3.5_9b` encoder (`type: moss_image`), `flux2-vae_small`, a ResolutionSelector defaulting to 3:2 at 1.5 MP, and an optional Skip Layer Guidance node (`18:15`, `single_layers` = 22) reached through the model switch `18:24`.
+Two graphs ship: `image_moss_image_t2i.json` (SFT, 25 steps) and `image_moss_image_base_t2i.json` (Base, the official 50-step recipe). Both run `qwen3.5_9b` (`type: moss_image`), `flux2-vae_small`, an `EmptyFlux2LatentImage` driven by a ResolutionSelector, and an optional Skip Layer Guidance node (`single_layers` = 22) behind a model switch.
 
-| Setting | Value | Note |
+| | SFT — `image_moss_image_t2i` | Base — `image_moss_image_base_t2i` |
 | --- | --- | --- |
-| Steps | 25 | Templates. The official Base settings are 50 steps at CFG 3 with `euler` for the fully-cooked look. |
-| CFG | 2.5 | Templates. On Base, official range is 3.0–6.0: keep 3.0 for a long caption, raise toward 6 for a short one with the expander off. |
-| Sampler | `er_sde` | Base's official sampler is `euler` at 50 steps. |
-| SLG | skip layer 22 | Off by default. Enable with `--set 18:24.switch=true`; it costs another model pass per step. |
-| Size | ResolutionSelector, sides divisible by 16 | `--size 1536x1024`, `--aspect`, `--megapixels`. |
-| Expander | on by default | Same switch as the refiner slot: `--no-refine` keeps the wording. |
+| Checkpoint | `moss_image_sft_int8_convrot` | `moss_image_base_int8_convrot` |
+| Steps / CFG / sampler | 25 / 2.5 / `er_sde` | 25 / 2.5 / `er_sde` as exported; official Base is 50 / 3–6 / `euler` |
+| SLG switch | `18:24` (on) | `18:32` (off as exported) |
+| Expander | TextGenerate `18:11` behind `18:16` | TextGenerateV2 `18:34` behind `18:16` |
+| Default size | 3:2 at 1.5 MP | 1:1 at 1 MP |
 
+`--workflow moss` still picks the SFT graph (the shortest stem wins); the Base one stays reachable as `--workflow moss_image_base`.
+
+- **Steps and CFG.** The SFT graph takes `--steps`/`--cfg` on its sampler. The Base export wires steps from primitives instead, so `--steps` refuses loudly - patch the sampler with `--set 18:7.steps=50 --set 18:7.cfg=3` for the official recipe.
+- **SLG.** Skip layer 22 costs another model pass per step. The SFT graph ships it on (`18:24`); the Base graph ships it off (`18:32`).
+- **Size.** ResolutionSelector, sides divisible by 16: `--size 1536x1024`, `--aspect`, `--megapixels`. The Base graph opens at 1:1 / 1 MP.
+- **Expander.** On by default in both graphs; `--no-refine` flips the `18:16` switch and keeps the wording.
+
+- **Materials: use the seamless graphs.** For tileable game textures pick `image_moss_image_tile_control_seamless` (MOSS-LLLite V1 tile adapter over a rolling draft) or `image_moss_image_seamless_t2i`, and write from `projects/textures-moss/prompts.md` - constraints first, "no text, no labels" last. See [the seamless skill](../seamless-textures/SKILL.md).
 - **Sentences for text and layout, tags only for booru-style art.** Tag order the model's guide suggests is quality, score, meta, year, character, series, artist, general — but for anything with copy or a designed layout, prose is clearly better.
 
 Sources: [ComfyUI MOSS-Image tutorial](https://docs.comfy.org/tutorials/image/moss-image/moss-image), [OpenMOSS ComfyUI README](https://github.com/OpenMOSS/MOSS-Image/blob/main/comfyui/README.md), [MOSS-Image prompting guide](https://huggingface.co/blog/showmakerai/moss-image-prompting-guide), [MOSS-Image prompt guide](https://mossimageai.store/prompt-guide).

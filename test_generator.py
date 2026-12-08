@@ -73,7 +73,12 @@ class GeneratorTests(unittest.TestCase):
 				self.assertNotIn('##prompt', json.dumps(graph))
 				video = bool(core.nodes_of(graph, 'SaveVideo'))
 				seed_node = core.one_node(graph, 'RandomNoise' if video else 'KSampler')
-				self.assertEqual(seed_node['inputs']['noise_seed' if video else 'seed'], 123)
+				if 'seed' not in seed_node['inputs']:
+					continue  # audio samplers take their seed elsewhere
+				seed, _ = core.seed_slots(graph)[0]
+				# a literal sampler seed, or the primitive a wired one reads
+				self.assertEqual(seed['inputs']['noise_seed' if video else
+					'seed' if seed is seed_node else core.SEED_PRIMITIVES[seed['class_type']]], 123)
 
 	def test_video_filtering_is_graph_based(self):
 		items = core.read_prompts(JOKE_MD)
@@ -84,6 +89,51 @@ class GeneratorTests(unittest.TestCase):
 		self.assertEqual(len(jobs), 3 * len(image_graphs) + 2)
 		for job in jobs:
 			self.assertEqual(job['situation'] == 'video', 'video' in job['workflow'])
+
+	def test_extra_data_embeds_a_loadable_skeleton_workflow(self):
+		# ComfyUI's frontend replays extra_pnginfo.workflow in app.loadGraphData;
+		# a bare {workflow_name, id} throws there ("e is not iterable").
+		job = dict(target='fabric/linen.png', workflow='image_moss_image_t2i',
+			situation='fabric')
+		args = settings(no_extra_data=False)
+		workflow = core.job_extra_data(job, args)['extra_pnginfo']['workflow']
+		for key in ('version', 'nodes', 'links', 'groups', 'workflow_name', 'id'):
+			self.assertIn(key, workflow)
+		self.assertIsInstance(workflow['nodes'], list)
+		self.assertIsInstance(workflow['links'], list)
+		self.assertEqual(workflow['version'], 0.4)
+		self.assertEqual(workflow['workflow_name'],
+			'test · image_moss_image_t2i · fabric/linen')
+		json.dumps(workflow)   # travels inside the POST body
+		self.assertIsNone(core.job_extra_data(job, settings(no_extra_data=True)))
+
+	def test_seed_and_expander_slots_across_the_new_graphs(self):
+		# SenseNova keeps the job seed in the `Int (Seed)` primitive both
+		# samplers read; MiniMax hides its expander behind a JsonExtractString.
+		sensenova = json.loads((HERE / 'workflows' / 'image_sensenova_u16_t2i.json').read_text())
+		self.assertEqual(core.refine_slot(sensenova), ('60', 'value'))
+		self.assertEqual([nid for nid, _ in core.nodes_of(sensenova, 'KSampler')], ['16', '67'])
+		graph = core.patch_graph(sensenova, dict(text='A poster.', seed=7,
+			target='art/poster.jpg', situation='art'), settings())
+		self.assertEqual(graph['7']['inputs']['value'], 7)
+		self.assertEqual(graph['16']['inputs']['seed'], ['15', 1])
+		minimax = json.loads((HERE / 'workflows' / 'image_minimax_h3_image_t2i.json').read_text())
+		self.assertEqual(core.refine_slot(minimax), ('23:22', 'switch'))
+		graph = core.patch_graph(minimax, dict(text='A poster.', seed=7,
+			target='art/poster.jpg', situation='art'), settings(no_refine=True))
+		self.assertIs(graph['23:22']['inputs']['switch'], False)
+		self.assertIs(graph['23:24']['inputs']['value'], 'A poster.')
+		# a wired steps/cfg cannot be overridden on the sampler: say so instead
+		with self.assertRaisesRegex(SystemExit, 'wires steps'):
+			core.patch_graph(sensenova, dict(text='A poster.', seed=7,
+				target='art/poster.jpg', situation='art'), settings(steps=12))
+
+	def test_moss_shortcut_prefers_the_plain_graph(self):
+		self.assertEqual(core.resolve_workflow('moss'), ['image_moss_image_t2i'])
+		self.assertEqual(core.resolve_workflow('moss_image_base'),
+			['image_moss_image_base_t2i'])
+		# the seamless variant needs its custom nodes: never the shortcut target
+		self.assertEqual(core.resolve_workflow('z_image'), ['image_z_image_turbo'])
 
 	def test_negative_prompt_through_model_specific_encoders(self):
 		# Qwen-Image 2.1 encodes prompt and negative prompt in one node, and
@@ -106,6 +156,31 @@ class GeneratorTests(unittest.TestCase):
 		self.assertEqual(graph['57:3']['inputs']['model'], ['90', 0])
 		self.assertEqual(graph['57:8']['inputs']['vae'], ['91', 0])
 		self.assertEqual(graph['57:27']['inputs']['text'], 'Seamless linen.')
+
+	def test_moss_seamless_graphs_roll_and_keep_tile_control(self):
+		# rolling + circular VAE, and the whole output still inside the graph
+		seamless = json.loads((HERE / 'workflows' / 'image_moss_image_seamless_t2i.json').read_text())
+		graph = core.patch_graph(seamless, dict(text='Seamless grass.', seed=5,
+			target='ground/grass.png', situation='ground'), settings())
+		self.assertEqual(graph['90']['class_type'], 'SeamlessTileModelDiT')
+		self.assertEqual(graph['90']['inputs']['model'], ['57:28', 0])
+		self.assertEqual(graph['91']['class_type'], 'MakeCircularVAEDiT')
+		self.assertEqual(graph['57:8']['inputs']['vae'], ['91', 0])
+		self.assertEqual(graph['57:3']['inputs']['seed'], 5)
+		self.assertEqual(graph['57:3']['inputs']['steps'], 30)
+		# the tile-control adapter: MOSS-LLLite V1 over the seamless draft, and
+		# the second sampler starts from that draft re-encoded with the same VAE
+		control = json.loads((HERE / 'workflows' / 'image_moss_image_tile_control_seamless.json').read_text())
+		graph = core.patch_graph(control, dict(text='Seamless grass.', seed=5,
+			target='ground/grass.png', situation='ground'), settings())
+		self.assertEqual(graph['13']['class_type'], 'MossLLLiteApply')
+		self.assertEqual(graph['13']['inputs']['control'], ['12', 0])
+		self.assertEqual(graph['13']['inputs']['image'], ['11', 0])
+		self.assertEqual(graph['14']['inputs'], {'pixels': ['11', 0], 'vae': ['10', 0]})
+		self.assertEqual(graph['15']['inputs']['model'], ['13', 0])
+		self.assertEqual(graph['15']['inputs']['latent_image'], ['14', 0])
+		self.assertEqual([graph[n]['inputs']['seed'] for n in ('9', '15')], [5, 5])
+		self.assertEqual(graph['10']['class_type'], 'MakeCircularVAEDiT')
 
 	def test_size_and_raw_overrides(self):
 		graph = core.build(VIDEO_WF,
@@ -385,6 +460,26 @@ class GeneratorTests(unittest.TestCase):
 			App.preview_audio(app, a)
 			play.assert_not_called()
 			self.assertIn('ffplay', app.status.call_args.args[0])
+
+	def test_tile_check_reads_wrap_edges_and_writes_previews(self):
+		from tools.tile_check import analyse, read_png, write_png
+
+		def row(*levels):
+			return b''.join(bytes([level, level, level]) for level in levels)
+
+		with tempfile.TemporaryDirectory() as directory:
+			path = Path(directory) / 'tile.png'
+			# a triangular brightness ramp tiles exactly: the wrap step equals
+			# the interior step
+			seamless = [row(0, 10, 20, 10), row(0, 10, 20, 10)]
+			write_png(path, 4, 2, 3, seamless)
+			width, height, channels, rows = read_png(path)
+			self.assertEqual((width, height, channels, 3), (4, 2, 3, 3))
+			self.assertEqual(rows, seamless)
+			self.assertAlmostEqual(analyse(width, height, channels, rows)['horizontal'][2], 1.0)
+			# a ramp that jumps at the wrap is what a missing tiling pass looks like
+			seamed = [row(0, 10, 20, 30), row(0, 10, 20, 30)]
+			self.assertAlmostEqual(analyse(4, 2, 3, seamed)['horizontal'][2], 3.0)
 
 	def test_queue_collect_image_video_and_audio(self):
 		requests = []

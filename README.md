@@ -43,6 +43,7 @@ python3 launch.py --project projects/kerot.json --list
 comfy_queue.py     queue captions into ComfyUI, collect the renders (CLI)
 launch.py          gallery batch runner over the same queue engine
 gallery.py/.sh/.bat   Tk thumbnail gallery: view, pick, batch, delete
+tools/tile_check.py  repeat a texture 3x3, measure its wrap seams (stdlib only)
 test_generator.py  offline regression suite (python -m unittest test_generator)
 new_project.py     create a new project skeleton
 workflows/         shared ComfyUI API-format graphs (add once, use everywhere)
@@ -78,6 +79,7 @@ Create a new game with `python3 new_project.py <name>` (see
 | `arc-steam` | `projects/arc-steam/prompts.md` (18 captions) | `output/arc-steam/` |
 | `kerot` | `projects/kerot/prompts.md` (17 captions) | `output/kerot/` |
 | `seamless-textures` | `projects/textures/prompts.md` (12 tileable materials) | `output/textures/` |
+| `textures-moss` | `projects/textures-moss/prompts.md` (same 12, MOSS wording) | `output/textures-moss/` |
 
 `seamless-textures` is the generator's own material pack, not a game: its
 recipe and tiling notes live in [`skills/seamless-textures/`](skills/seamless-textures/SKILL.md).
@@ -101,9 +103,14 @@ break the scripts.
 | --- | --- | --- |
 | `image_krea2_turbo_t2i_int8` | Krea 2 Turbo (int8) | 8 steps, CFG 1, prompt refiner on |
 | `image_moss_image_t2i` | MOSS-Image SFT (int8) | 25 steps, CFG 2.5, refiner and optional SLG |
+| `image_moss_image_base_t2i` | MOSS-Image Base (int8) | Base checkpoint, 1:1 / 1 MP, expander on; official 50 steps via `--set 18:7.steps=50` |
+| `image_moss_image_seamless_t2i` | MOSS-Image SFT + tiling | 30 steps; `SeamlessTileModelDiT` + `MakeCircularVAEDiT` (**Universal-Seamless-Tiles**) |
+| `image_moss_image_tile_control_seamless` | MOSS-Image SFT + **MOSS-LLLite V1 tile control** | 30 steps; seamless draft → `MossLLLiteApply` → second pass. Needs Universal-Seamless-Tiles **and** [ComfyUI-MOSS-LLLite](https://github.com/X-absurd/ComfyUI-MOSS-LLLite) with `MOSS-LLLite-Tile-V1.safetensors` in `models/model_patches/` |
 | `image_qwen_image_2_1_t2i` | Qwen-Image 2.1 (int8) | 25 steps, `TextEncodeQwenImage21` with a negative prompt, KV cache, 2K-capable, optional PE step off |
 | `image_z_image_turbo` | Z-Image Turbo | 8 steps, CFG 1, ResolutionSelector |
 | `image_z_image_turbo_seamless_t2i` | Z-Image Turbo + tiling | 16 steps; **needs [ComfyUI-Universal-Seamless-Tiles](https://github.com/OliverCrosby/ComfyUI-Universal-Seamless-Tiles)** for `SeamlessTileModelDiT` / `MakeCircularVAEDiT` |
+| `image_sensenova_u16_t2i` | SenseNova U1.6 (int8) | 4 MP / 16:9, self-correction loop and PE on, seeds in `Int (Seed)` |
+| `image_minimax_h3_image_t2i` | MiniMax H3 Image (int8) | 6 steps, CFG 1, 16 MP, expander returns `expanded_caption` |
 | `video_minimax_pika_h3_flex_t2v_api` | MiniMax H3 + Pika LoRA | video, ManualSigmas |
 | `audio_stable_audio_3_medium_api` | Stable Audio 3 Medium | audio, SFX / instrument / music |
 | `audio_yue2_text2music_api` | YuE2 3B (int8) | audio, style + lyrics |
@@ -116,9 +123,25 @@ replaced by the repo's own defaults.
 A graph still needs the `##prompt` marker in the text node that should receive
 the caption. `--negative` is written to `CLIPTextEncode` or to
 `TextEncodeQwenImage21.negative_prompt`, and the saver may be `SaveImage` or
-`SaveImageAdvanced`. Model-specific prompt writing lives in
-[`skills/`](skills/README.md) — including how to export the MiniMax-H3-Image,
-ERNIE-Image and SenseNova U1.6 templates, which are not bundled as API graphs.
+`SaveImageAdvanced`. A seed wired from a primitive (SenseNova's `Int (Seed)`)
+is written to that primitive, so the wiring and the per-iteration addend
+survive; when steps/CFG are switch-wired instead of literal, `--steps`/`--cfg`
+refuse loudly and point at `--set`. Model-specific prompt writing lives in
+[`skills/`](skills/README.md) — ERNIE-Image is the one template still not
+bundled as an API graph.
+
+A short part of a stem picks the plainest match: `--workflow moss` is the SFT
+graph, not the Base or seamless one, and `--workflow z_image` is the plain
+turbo graph, not the variant that needs extra nodes.
+
+Every job also carries `extra_data.extra_pnginfo.workflow`: a *valid empty
+graph* (`version`, `nodes: []`, `links: []`) plus `workflow_name` and `id`.
+Queue Manager reads the two names and crashes ComfyUI's prompt worker without
+them; the web UI "load workflow" button replays the object in
+`app.loadGraphData`, and an object with no `nodes` list throws the
+`Loading aborted due to error reloading workflow data` / `TypeError: e is not
+iterable` dialog. Keeping both audiences happy is why the skeleton is a graph
+and not just a name.
 
 ## CLI reference (comfy_queue.py)
 
@@ -154,6 +177,17 @@ JSON for the session (persisted in `projects.json`, git-ignored).
 python3 -m unittest test_generator
 ```
 
+## Checking a tile
+
+```sh
+python3 tools/tile_check.py output/textures/ground/grass-meadow.png
+python3 tools/tile_check.py output/textures --recursive -q
+```
+
+Writes `<tile>.3x3.png` and `<tile>.offset.png` next to the render and prints a
+wrap-seam ratio per axis (≈1.0 clean, >1.4 visible). Exit status is 1 when any
+tile fails, so it can gate a batch.
+
 The suite is fully offline: a fake ComfyUI server covers prompt parsing,
 template patching, video filtering, size/`--set` overrides, gallery slug and
 filename mapping, state roundtrip, project discovery, and queue/collect for
@@ -168,6 +202,26 @@ floor, ground, citrus rind, wood, stone, metal). The default graph is
 custom node pack; without it, run `--workflow image_z_image_turbo` and fix the
 edges afterwards. The prompt recipe, the tile check and the PBR follow-up are
 in [`skills/seamless-textures/SKILL.md`](skills/seamless-textures/SKILL.md).
+
+`projects/textures-moss.json` runs the same materials through MOSS-Image:
+
+```sh
+python3 comfy_queue.py --project projects/textures-moss.json --wait          # tile-control graph
+python3 comfy_queue.py --project projects/textures-moss.json \
+    --workflow image_moss_image_seamless_t2i --wait                          # rolling only
+```
+
+`image_moss_image_tile_control_seamless` chains both tricks: a seamless draft
+from latent rolling + circular VAE decode, then `MossLLLiteApply` (MOSS-LLLite
+V1, "tile" adapter) with that draft as the control image, re-encoded through
+the *same circular VAE* into a second sampler. The adapter only engages at full
+sigma, so it re-synthesises texture rather than copying pixels — the strength
+knob (0.9 as shipped) trades draft fidelity against detail recovery. Install
+[ComfyUI-MOSS-LLLite](https://github.com/X-absurd/ComfyUI-MOSS-LLLite) and put
+`MOSS-LLLite-Tile-V1.safetensors` in `models/model_patches/`; the old
+`ComfyUI-Moss-Tile-Control` directory must be removed first. Without the
+adapter, use `image_moss_image_seamless_t2i`, which needs only the seamless
+tile pack.
 
 ### Music generation
 

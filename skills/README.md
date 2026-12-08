@@ -5,11 +5,11 @@ Keep reusable, model-specific writing guidance here. Keep project briefs, genre 
 ## Image models
 
 - [Krea 2](krea2-image/SKILL.md): prose prompts and Turbo settings for `image_krea2_turbo_t2i_int8`.
-- [MOSS-Image](moss-image/SKILL.md): finished-image captions, layout boxes and settings for `image_moss_image_t2i`.
+- [MOSS-Image](moss-image/SKILL.md): finished-image captions, layout boxes and settings for `image_moss_image_t2i` and the Base graph `image_moss_image_base_t2i`.
 - [Qwen-Image 2.1](qwen-image-2-1/SKILL.md): five-slot prompts, in-image text, edits and caching for `image_qwen_image_2_1_t2i`.
-- [MiniMax-H3-Image](minimax-h3-image/SKILL.md): 16 MP text to image and reference edits (ComfyUI template; no bundled graph yet).
+- [MiniMax-H3-Image](minimax-h3-image/SKILL.md): 16 MP text to image and reference edits, for `image_minimax_h3_image_t2i`.
 - [ERNIE-Image](ernie-image/SKILL.md): multilingual typography and layouts, with the prompt enhancer on or off (ComfyUI template; no bundled graph yet).
-- [SenseNova U1.6](sensenova-u1-6/SKILL.md): dense layouts, self-correction and portraits (ComfyUI template; no bundled graph yet).
+- [SenseNova U1.6](sensenova-u1-6/SKILL.md): dense layouts, self-correction and portraits, for `image_sensenova_u16_t2i`.
 
 ## Materials and audio
 

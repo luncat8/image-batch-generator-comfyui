@@ -80,19 +80,23 @@ WORKFLOWS = discover_workflows()
 
 
 def resolve_workflow(name):
-	"""A template by its file stem, by a unique part of one, or all of them."""
+	"""A template by its file stem, by a unique part of one, or all of them.
+
+	Several graphs can share the model name in their stems - `image_moss_image_t2i`
+	beside `image_moss_image_base_t2i`, `image_z_image_turbo` beside its seamless
+	variant - so a part that matches several picks the shortest stem: the plain
+	base graph, never the one that also needs extra nodes. The others stay
+	reachable by their fuller stems, and `--workflow all` renders every one.
+	"""
 	if name in ('all', 'both'):
 		return list(WORKFLOWS)
 	if name in WORKFLOWS:
 		return [name]
 	matches = [stem for stem in WORKFLOWS if name in stem]
-	if len(matches) == 1:
-		return matches
+	if matches:
+		return [min(matches, key=lambda stem: (len(stem), stem))]
 	known = ', '.join(WORKFLOWS) or 'none found'
-	if not matches:
-		raise SystemExit(f'no workflow template {name!r}; available: {known}')
-	raise SystemExit(f'--workflow {name!r} matches several templates: '
-		f'{", ".join(matches)}')
+	raise SystemExit(f'no workflow template {name!r}; available: {known}')
 
 
 def default_workflow():
@@ -326,26 +330,72 @@ def prompt_slot(workflow):
 	raise SystemExit(f'workflow has no text node containing {PROMPT_SLOT!r}')
 
 
+# Prompt-expansion switches across the bundled graphs: MOSS, SenseNova and
+# MiniMax gate a TextGenerate node behind an If/Else (MiniMax through a
+# JsonExtractString); Krea and SenseNova also expose a named boolean primitive.
+REFINER_CLASSES = ('TextGenerate', 'TextGenerateV2')
+EXPANDER_TITLES = ('refine', 'expand', 'enhance', 'enable pe')
+
+
+def _refiner_upstream(workflow, link, depth=4):
+	"""True when the link leads to a TextGenerate prompt expander."""
+	node = workflow.get(str(link[0])) if isinstance(link, list) and link else None
+	while node is not None and depth:
+		if node.get('class_type') in REFINER_CLASSES:
+			return True
+		link = next((value for value in node.get('inputs', {}).values()
+			if isinstance(value, list)), None)
+		node = workflow.get(str(link[0])) if link else None
+		depth -= 1
+	return False
+
+
 def refine_slot(workflow):
 	"""The bool that decides whether the graph rewrites the caption before use.
 
-	MOSS exports the decision as a literal `switch` on an If/Else node whose
-	true branch is the TextGenerate refiner; Krea exports it as a PrimitiveBoolean
-	titled "Refine Prompt?". Return (node_id, input_name) for whichever exists.
+	MOSS, SenseNova and MiniMax export the decision as a literal `switch` on an
+	If/Else node whose true branch reaches a TextGenerate expander (MiniMax hides
+	it behind a JsonExtractString); Krea exports it as a PrimitiveBoolean titled
+	"Refine Prompt?". Return (node_id, input_name) for whichever exists.
 	"""
 	for nid, node in nodes_of(workflow, 'ComfySwitchNode'):
 		flag = node['inputs'].get('switch')
-		if not isinstance(flag, bool):
-			continue
-		source = node['inputs'].get('on_true') or []
-		target = workflow.get(str(source[0]) if source else '')
-		if target and target.get('class_type') == 'TextGenerate':
+		if isinstance(flag, bool) and _refiner_upstream(workflow, node['inputs'].get('on_true')):
 			return nid, 'switch'
 	for nid, node in nodes_of(workflow, 'PrimitiveBoolean'):
 		title = node.get('_meta', {}).get('title', '').lower()
-		if 'refine' in title:
+		if any(word in title for word in EXPANDER_TITLES):
 			return nid, 'value'
 	return None, None
+
+
+# Where a job's seed lives. A literal seed is written on the sampler; a seed
+# wired from a primitive (SenseNova's `Int (Seed)` feeds both the first pass and
+# the per-iteration addend) is written to that primitive so the wiring - and the
+# per-iteration variation - survives.
+SAMPLER_SEEDS = {'KSampler': 'seed', 'RandomNoise': 'noise_seed'}
+SEED_PRIMITIVES = {'PrimitiveInt': 'value', 'PrimitiveFloat': 'value', 'SeedNode': 'seed'}
+
+
+def seed_slots(workflow):
+	"""[(node, input name)] that should receive the job seed, one per distinct node."""
+	slots, seen = [], set()
+	for node in workflow.values():
+		key = SAMPLER_SEEDS.get(node.get('class_type'))
+		if key is None:
+			continue
+		value = node.get('inputs', {}).get(key)
+		if isinstance(value, list):
+			source = workflow.get(str(value[0])) if value else None
+			holder = SEED_PRIMITIVES.get(source.get('class_type')) if source else None
+			if holder and isinstance(source['inputs'].get(holder), (int, float)) and id(source) not in seen:
+				seen.add(id(source))
+				slots.append((source, holder))
+			continue
+		if id(node) not in seen:
+			seen.add(id(node))
+			slots.append((node, key))
+	return slots
 
 
 def sampler_node(workflow):
@@ -452,15 +502,19 @@ def patch_graph(template, job, args):
 
 	video = bool(nodes_of(workflow, 'SaveVideo'))
 	sampler = one_node(workflow, 'RandomNoise' if video else 'KSampler')['inputs']
-	seed_key = 'noise_seed' if video else 'seed'
 	if job['seed'] is not None:
-		sampler[seed_key] = job['seed']
+		for node, key in seed_slots(workflow):
+			node['inputs'][key] = job['seed']
 	if video and (args.steps is not None or args.cfg is not None):
 		raise SystemExit('video uses ManualSigmas/BasicGuider; use --set for sampler overrides')
-	if args.steps is not None:
-		sampler['steps'] = args.steps
-	if args.cfg is not None:
-		sampler['cfg'] = args.cfg
+	for key, value in (('steps', args.steps), ('cfg', args.cfg)):
+		if value is None:
+			continue
+		if isinstance(sampler.get(key), list):
+			raise SystemExit(f'this graph wires {key} from a switch or primitive '
+				f'(MOSS base/turbo, SenseNova speed/quality, ...); patch the node '
+				f'that holds the value with --set NODE.INPUT=VALUE instead')
+		sampler[key] = value
 
 	if args.no_refine or job.get('workflow') in job.get('workflow_prompts', {}):
 		node_id, name = refine_slot(workflow)
@@ -520,22 +574,50 @@ def request(url, payload=None, timeout=60):
 			'start ComfyUI or pass --server http://host:port')
 
 
+def embedded_workflow(job, args):
+	"""The empty editor-graph skeleton embedded as the job's extra_pnginfo.
+
+	ComfyUI's frontend replays this object as a workflow: the queue list's
+	"load workflow" button and reopening an output image both hand it to
+	`app.loadGraphData`. It is never in the ComfyUI editor format, so a bare
+	`{workflow_name, id}` makes the loader throw - in current builds it dies in
+	`buildSubgraphExecutionPaths` iterating the missing `nodes` list, and the
+	dialog shows `Loading aborted due to error reloading workflow data` with
+	`TypeError: e is not iterable` (older builds fail the same way on a PNG
+	drop). Ship the smallest valid graph instead: version, empty node and link
+	lists, empty groups, plus the two keys Queue Manager displays.
+	"""
+	prefix = getattr(args, 'prefix', None) or 'renders'
+	stem = Path(job['target']).stem
+	site = re.sub(r'[^A-Za-z0-9_.-]+', '-', stem).strip('-') or 'job'
+	return {
+		'workflow_name': f'{prefix} · {job["workflow"]} · {job["situation"]}/{stem}',
+		'id': f'{job["workflow"]}-{site}',
+		'version': 0.4,
+		'nodes': [],
+		'links': [],
+		'groups': [],
+		'config': {},
+		'extra': {'ds': {'scale': 1, 'offset': [0, 0]}},
+		'last_node_id': 0,
+		'last_link_id': 0,
+	}
+
+
 def job_extra_data(job, args):
 	"""The metadata the web UI attaches to a prompt, which queue nodes read.
 
-	Queue Manager (before 2026-10) dereferences
-	extra_data.extra_pnginfo.workflow.workflow_name for every dequeued item, so
-	an API job without it raises KeyError inside the prompt worker and aborts
-	ComfyUI. `workflow_name` is what its queue list shows per job, `id` groups
-	the runs of one template (recent ComfyUI also reports it as workflow_id).
+	Queue Manager dereferences
+	extra_data.extra_pnginfo.workflow.workflow_name (and `id`) for every
+	dequeued item, so an API job without them raises KeyError inside the prompt
+	worker and aborts ComfyUI. `workflow_name` is what its queue list shows per
+	job, `id` groups the runs of one template (recent versions also report it as
+	workflow_id). The embedded workflow must stay a valid graph - see
+	`embedded_workflow` for what a stripped object does to the frontend.
 	"""
 	if args.no_extra_data:
 		return None
-	stem = Path(job['target']).stem
-	return {'extra_pnginfo': {'workflow': {
-		'workflow_name': f'{getattr(args, "prefix", "renders")} · {job["workflow"]} · {job["situation"]}/{stem}',
-		'id': f'{getattr(args, "prefix", "renders")}-{job["workflow"]}',
-	}}}
+	return {'extra_pnginfo': {'workflow': embedded_workflow(job, args)}}
 
 
 def queue_job(server, workflow, client_id, extra_data):

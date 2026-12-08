@@ -17,7 +17,7 @@ SenseNova U1.6 is SenseTime's 8B unified multimodal model: understanding and gen
 
 ## Graph and settings
 
-There is **no bundled SenseNova workflow** in `workflows/`. Use the ComfyUI template `SenseNova U1.6: Text to Image` (ComfyUI **0.46.0+**; the native nodes are SenseNova Conditioning, SenseNova Sampling Options and SenseNova Interleave Decode), save it with **Save (API format)** into `workflows/`, and mark the positive prompt node with `##prompt`.
+`image_sensenova_u16_t2i.json` is the ComfyUI template `SenseNova U1.6: Text to Image` (**0.46.0+**; native nodes `SenseNovaConditioning`, `SenseNovaInterleaveDecode`, plus the loop/list primitives) saved in API format, with `##prompt` on the user text node (`64`). It boots at 4 MP / 16:9 with the 8-step LoRA off (`Boolean (Self-Correction)` on, PE on); the queue patches the prompt, `--aspect`/`--megapixels` and the seed (`7`, which feeds both passes and the per-iteration addend). `--no-refine` flips `60` and drops the PE rewrite. Steps and CFG are switch-wired, so use `--set 35.value=8 --set 34.value=true` (turbo) instead of `--steps`/`--cfg`.
 
 | Setting | Value | Note |
 | --- | --- | --- |
