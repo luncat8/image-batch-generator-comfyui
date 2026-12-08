@@ -320,6 +320,46 @@ def seed_of(name):
 	return int(m.group(1)) if m else None
 
 
+def workflow_from_name(name, stems):
+	"""The workflow stem a render was made with, or None.
+
+	A gallery file names it: `<slug>__s<seed>__<workflow>[_<n>].<ext>`, and a
+	bare batch target is `<slug>__<workflow>.<ext>`. Only a known stem of the
+	project can be the workflow - a slug itself contains '__', the same reason
+	split_name() needs the stems - so an unknown graph, a renamed file or a
+	hand-made image reads as None.
+	"""
+	base = Path(name).name.rsplit(".", 1)[0]
+	stems = sorted(stems, key=len, reverse=True)
+	seeded = SEEDED_NAME_RE.match(base)
+	if seeded:
+		tail = base[seeded.end():]
+		for stem in stems:
+			if re.fullmatch(rf"{re.escape(stem)}(?:_\d+)?", tail):
+				return stem
+		return None
+	return next((stem for stem in stems if base.endswith("__" + stem)), None)
+
+
+def queue_plan(pairs, order="workflow"):
+	"""The (prompt, workflow) pairs in the order they should be queued.
+
+	ComfyUI loads a graph's models and keeps them while consecutive jobs use
+	the same graph. With several workflows checked, a card-by-card queue swaps
+	the workflow on every card and pays a reload each time; the default fills
+	all of one workflow before the next starts, so each model set is loaded
+	once per run. `prompt` keeps the old order - a card's workflows together -
+	which is only cheaper when a single workflow is checked.
+	"""
+	pairs = list(pairs)
+	if order != "workflow":
+		return pairs
+	rank = {}
+	for _key, workflow in pairs:
+		rank.setdefault(workflow, len(rank))
+	return sorted(pairs, key=lambda pair: rank[pair[1]])  # stable: prompt order stays
+
+
 def compatible(template, job):
 	return core.compatible(template, job)
 

@@ -171,6 +171,16 @@ selected workflow. Cards can be deleted (with undo, files go to
 installed projects in-place; `+ add project…` registers an external project
 JSON for the session (persisted in `projects.json`, git-ignored).
 
+The Workflows and Prompt files lists have **select all / deselect all** above
+them. `Queue all enabled` fills the queue **per workflow** by default — every
+job of one graph before the next graph starts — so ComfyUI loads each model
+set once instead of once per prompt card; Settings switches it back to
+per-card order. The viewer names the workflow a picture was made with (from
+`<slug>__s<seed>__<workflow>[_n].<ext>`) and its **tile check** checkbox (T)
+shifts the picture 50% right and down — the offset preview `tools/tile_check.py`
+writes — so a texture's four edges meet in the middle, where a seam shows.
+The choice is remembered next to the other settings.
+
 ## Tests
 
 ```sh

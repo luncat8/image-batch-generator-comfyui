@@ -89,6 +89,8 @@ DEFAULTS = {
 	"cfg": "",          # "" = workflow default
 	"negative": launch.DEFAULT_NEGATIVE,
 	"slg": True,
+	"seamless": False,   # the viewer's 50% tile check, kept across images
+	"queue_order": "workflow",   # "Queue all": one workflow at a time, or "prompt"
 }
 
 
@@ -126,6 +128,60 @@ def weight_columns(frame, count, was=0):
 	for column in range(max(count, was)):
 		frame.columnconfigure(column, weight=1 if column < count else 0)
 	return count
+
+
+def _half(size):
+	"""Half a side on the pixel grid: floor, and never 0 (a 1-px edge stays
+	visible), which is the shift tools/tile_check.py uses."""
+	return size // 2 if size > 1 else 0
+
+
+def half_shift(im):
+	"""A Pillow image with its quadrants swapped: 50% right, 50% down.
+
+	The same roll that `tools.tile_check.previews()` writes as `.offset.png`:
+	the four tile edges land in the middle of the picture, where a texture
+	that does not tile shows its seam. The image is rolled, not padded, so it
+	keeps its size and the cut itself adds no edge.
+	"""
+	w, h = im.size
+	dx, dy = _half(w), _half(h)
+	if not dx or not dy:
+		return im
+	out = Image.new(im.mode, im.size)
+	for box, at in (((w - dx, h - dy, w, h), (0, 0)),
+					((0, h - dy, w - dx, h), (dx, 0)),
+					((w - dx, 0, w, h - dy), (0, dy)),
+					((0, 0, w - dx, h - dy), (dx, dy))):
+		out.paste(im.crop(box), at)   # paste, no mask: an RGBA alpha survives
+	return out
+
+
+def half_shift_photo(photo, subsample=1):
+	"""The no-Pillow path: the same quadrant swap on a Tk PhotoImage.
+
+	Subsample first, shift second: the roll is four rectangle get/put pairs
+	that Tcl copies at C speed, and a full-size RGBA picture would be a far
+	bigger list than the fitted one. None when this Tk build has no
+	PhotoImage.get/put - the caller shows the picture unshifted instead of
+	inventing a different check.
+	"""
+	try:
+		small = photo.subsample(subsample, subsample) if subsample > 1 else photo
+		w, h = small.width(), small.height()
+		dx, dy = _half(w), _half(h)
+		if not dx or not dy:
+			return small
+		out = tk.PhotoImage(master=photo)
+		for (x, y, x2, y2), (tx, ty) in (
+				((w - dx, h - dy, w, h), (0, 0)),
+				((0, h - dy, w - dx, h), (dx, 0)),
+				((w - dx, 0, w, h - dy), (0, dy)),
+				((0, 0, w - dx, h - dy), (dx, dy))):
+			out.put(small.get(x, y, x2, y2), to=(tx, ty))
+		return out
+	except (AttributeError, TypeError, tk.TclError):
+		return None
 
 
 class Tooltip:
@@ -404,7 +460,11 @@ class Viewer(tk.Toplevel):
 
 	Left / Right walk the variations of this prompt, Up / Down the prompts of
 	the list (landing on their newest image), +/- and the wheel zoom, the title
-	bar is draggable and a drag on the picture pans a zoomed one.
+	bar is draggable and a drag on the picture pans a zoomed one. T overlays
+	the 50% x/y shift: the image's four edges meet in the middle of the
+	picture, which is where a texture that does not tile shows its seam.
+	The toolbar names the workflow the render was made with: the file name
+	carries it, and the caption to its right does not repeat it.
 	"""
 
 	def __init__(self, app, key, path):
@@ -413,6 +473,7 @@ class Viewer(tk.Toplevel):
 		self.path = Path(path)
 		self.photo = None
 		self.zoom = 1.0
+		self.seamless = tk.BooleanVar(value=bool(app.cfg("seamless")))
 		self._drag = None
 		self._resize_job = None
 		self.title("Prompt gallery - viewer")
@@ -426,6 +487,15 @@ class Viewer(tk.Toplevel):
 		bar.pack(fill="x", side="top")
 		self.info = tk.Label(bar, bg=PANEL, fg=DIM, font=self.app.F(9), anchor="w")
 		self.info.pack(side="left", fill="x", expand=True, padx=8, pady=4)
+		self.tile_chk = tk.Checkbutton(
+			bar, text="tile check", variable=self.seamless,
+			command=self._apply_seamless, bg=PANEL, fg=FG, selectcolor=SELECT,
+			activebackground=PANEL, activeforeground=FG, bd=0,
+			highlightthickness=0, font=self.app.F(9))
+		self.tile_chk.pack(side="right", padx=(0, 8))
+		Tooltip(self.tile_chk, "T: shift the picture 50% right and down, so its four\n"
+			"edges meet in the middle - a texture that tiles shows no seam there\n"
+			"(the same check as tools/tile_check.py and Filter > Offset by half)")
 		for text, cmd, tip in (
 				("re-run this seed", self.rerun,
 				 "queue this exact seed again - identical image UNLESS you changed\n"
@@ -454,7 +524,7 @@ class Viewer(tk.Toplevel):
 
 		self.hint = tk.Label(self, bg=BG, fg=FAINT, font=self.app.F(8),
 			text="Esc close · ←/→ variations · ↑/↓ next/previous prompt · Del delete · "
-				 "+/− zoom · drag a zoomed picture to pan")
+				"+/− zoom · T tile check · drag a zoomed picture to pan")
 		self.hint.pack(fill="x", side="bottom")
 
 		# every key binding here returns "break": the App binds the same keys
@@ -474,6 +544,8 @@ class Viewer(tk.Toplevel):
 		key("<KP_Add>", lambda: self.zoom_by(1))
 		key("<minus>", lambda: self.zoom_by(-1))
 		key("<KP_Subtract>", lambda: self.zoom_by(-1))
+		key("<Key-t>", self.toggle_seamless)
+		key("<Key-T>", self.toggle_seamless)
 		# a notch up zooms in: wheel_notches() is -1 up, and zoom_by() counts
 		# steps in, so the sign flips once here
 		for seq in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
@@ -495,18 +567,48 @@ class Viewer(tk.Toplevel):
 		seed = seed_of(self.path)
 		index = files.index(self.path) + 1
 		slug = self.key.split("::", 1)[1]
+		workflow = self.workflow()
 		zoom = f"{self.zoom:.0%}   " if self.zoom != 1.0 else ""
+		seam = "   · shifted 50%" if self.seamless.get() else ""
 		self.info.configure(
 			text=(f"{self.path.name}   ({index}/{len(files)})   "
-				  f"seed {seed if seed is not None else '-'}   {zoom}{slug}"))
-		self.title(f"Prompt gallery - {slug}")
+				f"seed {seed if seed is not None else '-'}   {zoom}"
+				f"made with {workflow or 'an untraced workflow'}{seam}"))
+		self.title(f"Prompt gallery - {slug}"
+				   + (f" · {workflow}" if workflow else ""))
+
+	def workflow(self):
+		"""The workflow stem the shown file was rendered with, or None."""
+		return launch.workflow_from_name(self.path.name, self.app.wf_stems)
+
+	def toggle_seamless(self):
+		"""T: halve-shift on and off. The checkbox does not come through here -
+		Tk writes the variable itself before the command runs."""
+		self.seamless.set(not self.seamless.get())
+		self._apply_seamless()
+
+	def _apply_seamless(self):
+		"""One place for the state write and the repaint, so the keyboard and
+		the checkbox keep the same setting and the same status line.
+
+		The choice is saved to state.toml with the rest of the app section: a
+		texture pass is usually several images long, and the next viewer
+		opening in the last mode is the point of the checkbox.
+		"""
+		on = bool(self.seamless.get())
+		self.app.st["app"]["seamless"] = on
+		self.app.save_state_now()
+		self.app.status("tile check on - the 50% shift puts the tile edges in "
+						"the middle" if on else "tile check off")
+		self.show()   # repaint, and the info line says the picture is shifted
 
 	def _render(self):
 		# the size is read from the mapped window, so a resize event and a zoom
 		# render the same picture (a Canvas reports 1x1 before it is mapped)
 		self.photo = self.app.big_photo(self.path, zoom=self.zoom,
 										limit=(self.img_canvas.winfo_width(),
-											   self.img_canvas.winfo_height()))
+											   self.img_canvas.winfo_height()),
+										shift=self.seamless.get())
 		if self.photo is None:
 			self.img_lbl.configure(image="", text="cannot display this file",
 								   fg=DIM, font=self.app.F(11))
@@ -643,6 +745,17 @@ class SettingsDialog(tk.Toplevel):
 					   activebackground=PANEL, bd=0, anchor="w",
 					   font=F(9)).pack(anchor="w")
 
+		tk.Label(self, text="“Queue all enabled” order - per workflow keeps each "
+							"model loaded once", bg=PANEL, fg=DIM,
+				 font=F(9)).pack(anchor="w", pady=(6, 0))
+		self.order = tk.StringVar(value=str(c("queue_order") or "workflow"))
+		for value, label in (("workflow", "per workflow (models stay in memory)"),
+							 ("prompt", "per prompt card (all its workflows together)")):
+			tk.Radiobutton(self, text=label, value=value, variable=self.order,
+						   bg=PANEL, fg=FG, selectcolor=SELECT,
+						   activebackground=PANEL, anchor="w", bd=0,
+						   font=F(9)).pack(anchor="w")
+
 		tk.Label(self, text="Run batch starts at once: its own window shows launch.py\n"
 							"and a stop button, and closing the window keeps it running.",
 				 bg=PANEL, fg=FAINT, font=F(8), justify="left").pack(anchor="w",
@@ -666,6 +779,7 @@ class SettingsDialog(tk.Toplevel):
 			"cfg": self.cfgv.get().strip(),
 			"negative": self.neg.get(),
 			"slg": bool(self.slg.get()),
+			"queue_order": self.order.get(),
 		})
 		app.save_state_now()
 		app.status("settings saved to state.toml")
@@ -891,6 +1005,7 @@ class App(tk.Tk):
 		self.md_paths = paths
 		self.wf_paths = launch.find_workflows()
 		self.wf_stems = {p.stem for p in self.wf_paths}
+		self.wf_by_stem = {p.stem: p for p in self.wf_paths}
 		self.wf_templates = {}
 		self.jobs, self.job_order, self.job_md = {}, [], {}
 		self.md_jobs = {p.name: [] for p in self.md_paths}
@@ -1034,6 +1149,13 @@ class App(tk.Tk):
 	def _build_workflow_box(self, parent):
 		F9 = self.F(9)
 		box = self._side_box(parent, "Workflows")
+		# one row above the list, as for the prompt files: a batch that should
+		# take the prompt defaults starts from "all", a single-graph run from
+		# "none" and one click
+		row = tk.Frame(box, bg=PANEL)
+		row.pack(fill="x", pady=(0, 4))
+		self.mkbtn(row, "select all", self.select_all_workflows).pack(side="left")
+		self.mkbtn(row, "deselect all", self.clear_all_workflows).pack(side="left", padx=(4, 0))
 		button = self.mkbtn(box, "Reset to prompt defaults", self.reset_workflows)
 		button.pack(anchor="w")
 		Tooltip(button, "Use each prompt’s preferred workflows; untargeted prompts use the project default.")
@@ -1056,6 +1178,10 @@ class App(tk.Tk):
 		F9 = self.F(9)
 		box = self._side_box(parent, "Prompt files")
 		self.mkbtn(box, "Add prompt files…", self.add_prompt_files).pack(anchor="w", pady=(0, 5))
+		row = tk.Frame(box, bg=PANEL)
+		row.pack(fill="x", pady=(0, 4))
+		self.mkbtn(row, "select all", self.select_all_prompts).pack(side="left")
+		self.mkbtn(row, "deselect all", self.clear_all_prompts).pack(side="left", padx=(4, 0))
 		if not self.md_paths:
 			tk.Label(box, text="none found - drop a prompts *.md with "
 					 "### N · category · slug -> `file` headings",
@@ -1244,6 +1370,58 @@ class App(tk.Tk):
 		self.update_sidebar_stats()
 		self.status("using each prompt’s workflow defaults")
 
+	# --------------------------------------------- select / deselect all
+	# One write for the whole list, then the widgets are repainted from state
+	# (the same paint the single toggle does), so a bulk change costs one
+	# state.toml write instead of one per row and no card is rebuilt.
+	def _set_all(self, section, rows, value):
+		"""`rows` maps the stored name -> (BooleanVar, label) of its checkbox.
+		Returns how many rows actually changed, so the status line can say so."""
+		target = self.st.setdefault(section, {})
+		changed = 0
+		for name, (var, _lbl) in rows.items():
+			changed += var.get() != value
+			target[name] = value
+			var.set(value)
+		self.save_state_now()
+		return changed
+
+	def _paint_card_state(self, enabled_of):
+		"""Repaint every card's enabled look from `enabled_of(key)` - the same
+		three writes _md_toggle does per card, without the rebuild."""
+		for key in self.job_order:
+			card = self.cards.get(key)
+			if card is not None:
+				card.enabled = enabled_of(key)
+				card._paint_enable()
+				card.paint_bg(self.card_bg(card))
+
+	def select_all_workflows(self):
+		changed = self._set_all("workflows", self.wf_stats, True)
+		self.update_sidebar_stats()
+		self.status(f"{len(self.wf_stats)} workflow(s) enabled"
+					+ ("" if changed else " (already were)"))
+
+	def clear_all_workflows(self):
+		changed = self._set_all("workflows", self.wf_stats, False)
+		self.update_sidebar_stats()
+		self.status("no workflow enabled - a queue click asks for one first"
+					if changed else "no workflow was enabled")
+
+	def select_all_prompts(self):
+		changed = self._set_all("prompts", self.md_stats, True)
+		self._paint_card_state(self.job_enabled)
+		self.update_sidebar_stats()
+		self.status(f"{len(self.md_stats)} prompt file(s) enabled"
+					+ ("" if changed else " (already were)"))
+
+	def clear_all_prompts(self):
+		changed = self._set_all("prompts", self.md_stats, False)
+		self._paint_card_state(lambda _key: False)
+		self.update_sidebar_stats()
+		self.status("all prompt files disabled - nothing queues until one is on"
+					if changed else "all prompt files were disabled")
+
 	def job_enabled(self, key):
 		return (self.st.get("jobs") or {}).get(key, True)
 
@@ -1414,7 +1592,16 @@ class App(tk.Tk):
 			self._thumb_order = self._thumb_order[-400:]
 		return photo
 
-	def big_photo(self, path, zoom=1.0, limit=None):
+	def big_photo(self, path, zoom=1.0, limit=None, shift=False):
+		"""The viewer's picture: fitted to `limit` at `zoom`, and with `shift`
+		scrolled by half its width and height so the edges meet in the middle.
+
+		The half shift is tools/tile_check.py's offset preview and an image
+		editor's Filter > Offset by 50%/50%: every tile edge sits in the
+		centre, where a seam is visible and a seamless texture shows none.
+		It is rolled, not padded, so the picture keeps its size and no seam is
+		invented at the cut.
+		"""
 		try:
 			screen_w = self.winfo_screenwidth() - 160
 			screen_h = self.winfo_screenheight() - 220
@@ -1423,9 +1610,15 @@ class App(tk.Tk):
 			if PIL_OK:
 				im = Image.open(path)
 				im.thumbnail((max_w, max_h))
+				if shift:
+					im = half_shift(im)
 				return ImageTk.PhotoImage(im)
 			raw = tk.PhotoImage(file=str(path))
 			s = max(1, math.ceil(max(raw.width() / max_w, raw.height() / max_h)))
+			if shift:   # shrink first, then roll the small picture
+				shifted = half_shift_photo(raw, s)
+				if shifted is not None:
+					return shifted
 			return raw.subsample(s, s)
 		except Exception:
 			return None
@@ -1496,22 +1689,36 @@ class App(tk.Tk):
 			no_slg=not bool(self.cfg("slg")),
 		)
 
-	def enqueue_variations(self, key, count=None, seed=None, issues=None):
+	def enqueue_variations(self, key, count=None, seed=None, issues=None, workflows=None):
+		"""Queue a card through its enabled, compatible workflows.
+
+		`workflows` (stems, in queue order) is the bulk path: enqueue_all
+		passes the part of its plan that is due now, so the queue follows
+		the plan instead of walking the cards again. `issues=None` means a
+		click on one card - it reports problems in a dialog and in the status
+		line; a bulk run collects them and reports once.
+		"""
 		job = self.jobs.get(key)
 		if job is None:
 			return 0
 		md = self.job_md[key]
 		if not self.md_enabled(md) or not self.job_enabled(key):
-			self.status(f"'{job['slug']}' is disabled - enable it first")
+			if issues is None:   # a bulk run filters its cards before calling
+				self.status(f"'{job['slug']}' is disabled - enable it first")
 			return 0
-		wfs = [p for p in self.wf_paths if launch.enabled_for(job, p, self.st)]
-		if not wfs:
-			message = "No workflow is enabled for this prompt. Check the Workflows sidebar."
-			if issues is None:
-				messagebox.showwarning("No workflow", message, parent=self)
-			else:
-				issues.append(message)
-			return 0
+		if workflows is not None:
+			# already the enabled, compatible ones, in the plan's queue order
+			wfs = [self.wf_by_stem[stem] for stem in workflows
+				   if stem in self.wf_by_stem]
+		else:
+			wfs = [p for p in self.wf_paths if launch.enabled_for(job, p, self.st)]
+			if not wfs:
+				message = "No workflow is enabled for this prompt. Check the Workflows sidebar."
+				if issues is None:
+					messagebox.showwarning("No workflow", message, parent=self)
+				else:
+					issues.append(message)
+				return 0
 		if count is None:
 			try:
 				count = max(1, min(9, int(self.spin_var.get())))
@@ -1538,10 +1745,11 @@ class App(tk.Tk):
 			except Exception as e:
 				first_err = first_err or f"{wfp.name}: {' '.join(str(e).split())[:300]}"
 		if queued:
-			self.status(f"queued {queued} job{'s' if queued != 1 else ''} - "
-						f"{job['slug']}" + (f" (seed {seed})" if seed else ""))
-			self.sync_cards()
-			self.update_pending_label()
+			if workflows is None:   # one card: its own status; a bulk run's follows
+				self.status(f"queued {queued} job{'s' if queued != 1 else ''} - "
+							f"{job['slug']}" + (f" (seed {seed})" if seed else ""))
+				self.sync_cards()
+				self.update_pending_label()
 		else:
 			message = first_err or "No enabled workflow accepts this prompt and media type."
 			if issues is not None:
@@ -1553,18 +1761,52 @@ class App(tk.Tk):
 		return queued
 
 	def enqueue_all(self):
+		"""Queue every enabled card, sorted per workflow by default.
+
+		The cards are queued through the same path as a single card, but in
+		launch.queue_plan() order: all of one workflow, then the next. ComfyUI
+		holds a graph's models while consecutive jobs share it, so a
+		card-by-card queue over several workflows reloads the models once per
+		card; per workflow it loads each set once per run.
+		"""
 		keys = [k for k in self.job_order
 				if self.job_enabled(k) and self.md_enabled(self.job_md[k])]
 		if not keys:
 			self.status("no enabled prompts to queue")
 			return
-		issues = []
-		total = sum(self.enqueue_variations(k, issues=issues) for k in keys)
+		pairs = [(k, p.stem) for k in keys for p in self.wf_paths
+				 if launch.enabled_for(self.jobs[k], p, self.st)]
+		if not pairs:
+			self.status("no workflow is enabled for these prompts - check the "
+						"Workflows sidebar")
+			return
+		order = str(self.cfg("queue_order") or "workflow")
+		plan = launch.queue_plan(pairs, order)
+		issues, total, cursor, failed = [], 0, 0, 0
+		while cursor < len(plan):
+			# the plan is taken in its own order: one prompt's run of one
+			# workflow, then the next block - never card by card
+			key, workflow = plan[cursor]
+			due = cursor
+			while due < len(plan) and plan[due][0] == key:
+				due += 1
+			queued = self.enqueue_variations(
+				key, issues=issues, workflows=[wf for _k, wf in plan[cursor:due]])
+			total += queued
+			failed += not queued
+			cursor = due
+		self.sync_cards()
+		self.update_pending_label()
 		if not total and issues:
 			self.status(f"Nothing queued: {issues[0]}")
 		else:
-			note = f" · {len(issues)} prompt(s) skipped: {issues[0]}" if issues else ""
-			self.status(f"queued {total} variation job(s) across {len(keys) - len(issues)} prompt(s){note}")
+			workflows = sorted({wf for _k, wf in pairs})
+			note = f" · {failed} prompt(s) skipped: {issues[0]}" if issues else ""
+			spread = (f", one workflow at a time" if len(workflows) > 1
+					  and order != "prompt" else "")
+			self.status(f"queued {total} variation job(s) across "
+						f"{len({k for k, _wf in plan}) - failed} prompt(s)"
+						f"{spread}{note}")
 
 	def copy_caption(self, key):
 		job = self.jobs.get(key)

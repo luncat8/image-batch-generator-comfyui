@@ -224,6 +224,36 @@ class GeneratorTests(unittest.TestCase):
 		self.assertEqual(launch.seed_of('prompts__space__rock__s123__image_moss_image_t2i.png'), 123)
 		self.assertIsNone(launch.seed_of('prompts__space__rock.jpg'))
 
+	def test_workflow_from_name_names_the_render(self):
+		# the viewer reads the workflow out of the file name; a stem that is
+		# not a graph of this project is not a workflow, and a bare batch
+		# target names one too
+		stems = {path.stem for path in launch.find_workflows()}
+		self.assertEqual(launch.workflow_from_name(
+			'prompts__space__rock__s123__image_moss_image_t2i.png', stems),
+			'image_moss_image_t2i')
+		self.assertEqual(launch.workflow_from_name(
+			'prompts__space__rock__s123__image_moss_image_t2i_2.png', stems),
+			'image_moss_image_t2i')
+		self.assertEqual(launch.workflow_from_name(
+			'prompts__space__rock__image_z_image_turbo.png', stems),
+			'image_z_image_turbo')
+		self.assertIsNone(launch.workflow_from_name('prompts__space__rock.jpg', stems))
+		self.assertIsNone(launch.workflow_from_name(
+			'prompts__space__rock__s123__unknown_graph.png', stems))
+
+	def test_queue_plan_keeps_one_workflow_at_a_time(self):
+		pairs = [('a', 'w1'), ('a', 'w2'), ('b', 'w1'), ('b', 'w3'),
+			('c', 'w2'), ('c', 'w3')]
+		# per workflow: every w1 job, then every w2 job, then w3; inside a
+		# workflow the prompt order is kept (a stable sort, not a re-grouping)
+		self.assertEqual(launch.queue_plan(pairs), [
+			('a', 'w1'), ('b', 'w1'), ('a', 'w2'), ('c', 'w2'),
+			('b', 'w3'), ('c', 'w3')])
+		# the old card-by-card order stays available for one workflow runs
+		self.assertEqual(launch.queue_plan(pairs, 'prompt'), pairs)
+		self.assertEqual(launch.queue_plan([]), [])
+
 	def test_nested_target_paths_and_pack_sizes(self):
 		job = dict(target='assets/scenes/moon.jpg', variant=0)
 		self.assertEqual(core.target_path(job, '/renders'), Path('/renders/assets/scenes/moon.jpg'))
@@ -421,6 +451,41 @@ class GeneratorTests(unittest.TestCase):
 			meta = core.music.provenance(graph, dict(card, variant=0))
 			self.assertEqual((meta['cue'], meta['sample_id']), ('fly', 'loop'))
 			self.assertEqual(meta['checkpoint'], 'yue2_3b_int8_convrot.safetensors')
+
+	@unittest.skipUnless(importlib.util.find_spec('PIL') and
+		importlib.util.find_spec('tkinter'), 'Pillow or Tkinter is not installed')
+	def test_half_shift_is_the_offset_tile_check(self):
+		# the viewer's tile check is the same roll tools/tile_check.py writes
+		# as .offset.png: half right and half down, size kept, quadrants moved
+		from PIL import Image
+		from gallery import half_shift
+		image = Image.new('RGB', (6, 4))
+		for y in range(4):
+			for x in range(6):
+				image.putpixel((x, y), (x, y, 7))
+		shifted = half_shift(image)
+		self.assertEqual(shifted.size, image.size)
+		dx, dy = 3, 2
+		for y in range(4):
+			for x in range(6):
+				self.assertEqual(shifted.getpixel((x, y)),
+					image.getpixel(((x - dx) % 6, (y - dy) % 4)))
+		# the left edge lands on the centre column and the top edge on the
+		# centre row: where a tile that does not wrap shows its seam
+		edge = Image.new('RGB', (6, 4), 'blue')
+		edge.paste((255, 0, 0), (0, 0, 1, 4))
+		self.assertEqual(half_shift(edge).getpixel((dx - 1, 1)), (255, 0, 0))
+		top = Image.new('RGB', (6, 4), 'blue')
+		top.paste((255, 0, 0), (0, 0, 6, 1))
+		self.assertEqual(half_shift(top).getpixel((1, dy - 1)), (255, 0, 0))
+		# alpha survives the paste, and a 1-pixel side is left alone
+		rgba = Image.new('RGBA', (6, 4), (10, 20, 30, 200))
+		rgba.paste((0, 0, 0, 0), (0, 0, 3, 4))
+		alphas = {half_shift(rgba).getpixel((x, y))[3]
+			for x in range(6) for y in range(4)}
+		self.assertEqual(alphas, {0, 200})
+		line = Image.new('RGB', (1, 4), 'white')
+		self.assertIs(half_shift(line), line)
 
 	@unittest.skipUnless(importlib.util.find_spec('tkinter'), 'Tkinter is not installed')
 	def test_inline_audio_preview_switches_and_resets_on_exit(self):
