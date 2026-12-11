@@ -22,7 +22,6 @@ import math
 import os
 import queue
 import random
-import shutil
 import subprocess
 import sys
 import threading
@@ -39,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
 	sys.path.insert(0, str(HERE))
 import launch  # parser / patcher / comfy api shared with the CLI
+from audio_preview import ReusableAudioPlayer
 
 try:
 	from PIL import Image, ImageTk
@@ -64,6 +64,7 @@ PANEL = "#22252b"     # sidebar / toolbar
 CARD = "#262a31"      # enabled card
 CARD_OFF = "#1c1e22"  # disabled card (visibly darker)
 CARD_ON = "#2f3644"   # selected card
+RECOMMEND = "#303d36" # workflow and prompt file match
 EDGE = "#31353e"
 FG = "#e8e9ec"
 DIM = "#a3a9b6"
@@ -282,21 +283,13 @@ class PromptCard(tk.Frame):
 									fg=FG if self.enabled else DIM, font=F(9))
 		self.caption_lbl.pack(fill="x", pady=(4, 2))
 		self.set_wrap()
+		self.caption_lbl.bind("<Button-1>", lambda _e: app.select_key(key))
 		self.caption_lbl.bind("<Double-Button-1>", lambda _e: app.edit_prompt(key))
-		Tooltip(self.caption_lbl, "double-click to edit this prompt")
-		self.model_var = None
-		if len(job.get("model_prompts", {})) > 1:
-			row = tk.Frame(self, bg=bg)
-			row.pack(anchor="w", pady=(3, 0))
-			tk.Label(row, text="Model prompt", background=bg, foreground=FAINT,
-				font=F(8)).pack(side="left", padx=(0, 6))
-			labels = {"stable-audio": "Stable Audio 3", "yue2": "YuE2"}
-			choices = {labels.get(adapter, adapter): adapter for adapter in job["model_prompts"]}
-			selected = labels.get(job.get("selected_adapter"), job.get("selected_adapter"))
-			self.model_var = tk.StringVar(value=selected)
-			self.model_menu = ttk.OptionMenu(row, self.model_var, selected, *choices,
-				command=lambda label: self._select_model(choices[label]))
-			self.model_menu.pack(side="left")
+		Tooltip(self.caption_lbl, "click to highlight this prompt; double-click to edit")
+		self.propose_btn = app.mkbtn(head, "◎", lambda: app.select_proposed_workflows(key))
+		self.propose_btn.pack(side="right", padx=(4, 0))
+		Tooltip(self.propose_btn,
+			"Select this prompt’s suggested workflow(s). Suggestions are not restrictions.")
 
 		# ---- meta line
 		self.meta_lbl = tk.Label(self, text=self.meta_text(), bg=bg, fg=FAINT, font=F(8))
@@ -336,14 +329,6 @@ class PromptCard(tk.Frame):
 	def _toggle(self):
 		self.app.toggle_job(self.key, self.enable_var.get())
 
-	def _select_model(self, adapter):
-		self.job['selected_adapter'] = adapter
-		self.job.update(self.job['model_prompts'][adapter])
-		self.job['caption'] = self.job['model_prompts'][adapter]['text']
-		self.caption_lbl.configure(text=self.caption_text())
-		self.meta_lbl.configure(text=self.meta_text())
-		self.set_wrap()
-
 	def _queue(self):
 		self.app.enqueue_variations(self.key)
 
@@ -369,6 +354,11 @@ class PromptCard(tk.Frame):
 			text = "\n\n".join(
 				(["Fallback: " + job["caption"]] if job.get("fallback_texts") else []) +
 				[f"{name}: {t}" for name, t in job["workflow_prompts"].items()])
+		elif job.get("model_prompts"):
+			labels = {"stable-audio": "Stable Audio 3", "yue2": "YuE2"}
+			text = "\n\n".join(
+				f"{labels.get(name, name)}: {prompt.get('text') or prompt.get('style') or ''}"
+				for name, prompt in job["model_prompts"].items())
 		else:
 			text = job["caption"]
 		if not text.strip():
@@ -378,8 +368,8 @@ class PromptCard(tk.Frame):
 	def meta_text(self):
 		job = self.job
 		if job.get("media") == "audio":
-			adapter = job.get("selected_adapter", job['adapter'])
-			return f"Audio · {adapter} · {job['sample_id']}"
+			models = ", ".join(job.get("model_prompts", {})) or job.get("adapter", "audio")
+			return f"Audio · {models} · {job['sample_id']}"
 		return f"{job['aspect_ratio']}  ·  {job['megapixels']} MP  ·  target {job['filename']}"
 
 	def refresh_content(self):
@@ -1203,7 +1193,8 @@ class App(tk.Tk):
 		self.trash_stack = []
 		self.batch_proc = None
 		self.batch_win = None
-		self._audio_path = self._audio_process = None
+		self._audio_path = None
+		self._audio_player = ReusableAudioPlayer()
 		self._audio_buttons = {}
 		self._music_tree_publish_job = None
 		self._music_tree_publish_running = False
@@ -1269,13 +1260,7 @@ class App(tk.Tk):
 		self.stem_owner = {self.jobs[key]["slug"].replace(" ", "_"): key
 						   for key in self.job_order}
 
-		self.audio_owner = {}
-		for key, job in self.jobs.items():
-			if job.get("media") != "audio":
-				continue
-			adapters = job.get("model_prompts", {}) or {job["adapter"]: {}}
-			for adapter in adapters:
-				self.audio_owner[(adapter, job["type"], job["sample_id"])] = key
+		self.audio_owner = launch.audio_owners(self.jobs)
 		self.item_owner = {job["item_id"]: key for key, job in self.jobs.items() if job.get("item_id")}
 
 	# ================================================================ UI
@@ -1372,6 +1357,7 @@ class App(tk.Tk):
 		for widget in self.side_lists.winfo_children():
 			widget.destroy()
 		self.wf_stats, self.md_stats = {}, {}
+		self.wf_rows, self.md_rows = {}, {}
 		self._build_project_box(self.side_lists)
 		self._build_workflow_box(self.side_lists)
 		self._build_prompt_box(self.side_lists)
@@ -1408,30 +1394,33 @@ class App(tk.Tk):
 	def _build_workflow_box(self, parent):
 		F9 = self.F(9)
 		box = self._side_box(parent, "Workflows")
-		# one row above the list, as for the prompt files: a batch that should
-		# take the prompt defaults starts from "all", a single-graph run from
-		# "none" and one click
+		# Every graph is enabled by default. Select/deselect all are explicit
+		# batch filters; the per-card ◎ button applies a prompt's suggestion.
 		row = tk.Frame(box, bg=PANEL)
 		row.pack(fill="x", pady=(0, 4))
 		self.mkbtn(row, "select all", self.select_all_workflows).pack(side="left")
 		self.mkbtn(row, "deselect all", self.clear_all_workflows).pack(side="left", padx=(4, 0))
-		button = self.mkbtn(box, "Reset to prompt defaults", self.reset_workflows)
+		button = self.mkbtn(box, "Reset workflow selection", self.reset_workflows)
 		button.pack(anchor="w")
-		Tooltip(button, "Use each prompt’s preferred workflows; untargeted prompts use the project default.")
+		Tooltip(button, "Clear saved workflow choices; all workflows will be enabled by default.")
 		if not self.wf_paths:
 			tk.Label(box, text="none found - drop a ComfyUI API-format "
 					 "*.json next to gallery.py", bg=PANEL, fg=FAINT,
 					 font=F9, wraplength=240, justify="left").pack(anchor="w")
 		for p in self.wf_paths:
+			row = tk.Frame(box, bg=PANEL)
+			row.pack(fill="x", anchor="w")
 			var = tk.BooleanVar(value=self.wf_enabled(p.name))
-			tk.Checkbutton(box, text=p.name, variable=var,
-						   command=lambda p=p, v=var: self._wf_toggle(p, v),
-						   bg=PANEL, fg=FG, selectcolor=SELECT,
-						   activebackground=PANEL, anchor="w", bd=0,
-						   font=F9).pack(fill="x", anchor="w")
-			st = tk.Label(box, text="", bg=PANEL, fg=FAINT, font=self.F(8))
+			check = tk.Checkbutton(row, text=p.name, variable=var,
+						command=lambda p=p, v=var: self._wf_toggle(p, v),
+						bg=PANEL, fg=FG, selectcolor=SELECT,
+						activebackground=PANEL, anchor="w", bd=0,
+						font=F9)
+			check.pack(fill="x", anchor="w")
+			st = tk.Label(row, text="", bg=PANEL, fg=FAINT, font=self.F(8))
 			st.pack(anchor="w", padx=(20, 0))
 			self.wf_stats[p.name] = (var, st)
+			self.wf_rows[p.name] = (row, check, st)
 
 	def _build_prompt_box(self, parent):
 		F9 = self.F(9)
@@ -1450,11 +1439,12 @@ class App(tk.Tk):
 			row = tk.Frame(box, bg=PANEL)
 			row.pack(fill="x", anchor="w")
 			var = tk.BooleanVar(value=self.md_enabled(p.name))
-			tk.Checkbutton(row, text=p.name, variable=var,
-						   command=lambda p=p, v=var: self._md_toggle(p, v),
-						   bg=PANEL, fg=FG, selectcolor=SELECT,
-						   activebackground=PANEL, anchor="w", bd=0,
-						   font=F9).pack(side="left", fill="x", expand=True, anchor="w")
+			check = tk.Checkbutton(row, text=p.name, variable=var,
+						command=lambda p=p, v=var: self._md_toggle(p, v),
+						bg=PANEL, fg=FG, selectcolor=SELECT,
+						activebackground=PANEL, anchor="w", bd=0,
+						font=F9)
+			check.pack(side="left", fill="x", expand=True, anchor="w")
 			if p.suffix.lower() == ".md":
 				plus = tk.Button(row, text="+", command=lambda p=p: self.add_prompt_to(p),
 					bd=0, cursor="hand2", padx=7, pady=0,
@@ -1462,9 +1452,17 @@ class App(tk.Tk):
 					font=self.F(9, True))
 				plus.pack(side="right")
 				Tooltip(plus, f"add a new empty prompt to {p.name}")
+			propose = tk.Button(row, text="◎",
+				command=lambda p=p: self.select_proposed_workflows_for_file(p.name),
+				bd=0, cursor="hand2", padx=7, pady=0,
+				bg=BTN, fg=FG, activebackground=BTN_ACTIVE, activeforeground=FG,
+				font=self.F(9, True))
+			propose.pack(side="right", padx=(0, 4))
+			Tooltip(propose, "select the suggested workflow(s) for every prompt in " + p.name)
 			st = tk.Label(box, text="", bg=PANEL, fg=FAINT, font=self.F(8))
 			st.pack(anchor="w", padx=(20, 0))
 			self.md_stats[p.name] = (var, st)
+			self.md_rows[p.name] = row
 
 	def hint_text(self):
 		if self.mode == self.GRID:
@@ -1595,7 +1593,7 @@ class App(tk.Tk):
 	def _on_escape(self, event):
 		if self._typing(event):
 			return None
-		if self._audio_process is not None:
+		if self._audio_path is not None:
 			self.stop_audio()
 		else:
 			self._clear_filter()
@@ -1624,19 +1622,58 @@ class App(tk.Tk):
 		return (self.st.get("prompts") or {}).get(name, True)
 
 	def wf_enabled(self, name):
-		entry = (self.st.get("workflows") or {}).get(name)
-		if entry is not None:
-			return entry
-		stem = Path(name).stem
-		return (stem == launch.CONFIG.get("default_workflow") or
-			any(stem in launch.preferred_for(job) for job in self.jobs.values()))
+		return (self.st.get("workflows") or {}).get(name, True)
+
+	def select_proposed_workflows(self, key):
+		job = self.jobs.get(key)
+		if job is None:
+			return
+		matched = launch.proposed_workflow_names([job], self.wf_paths)
+		self.select_key(key)
+		if not matched:
+			self.status("no suggested workflow is installed for this prompt")
+			return
+		values = self.st.setdefault("workflows", {})
+		for name, (var, _label) in self.wf_stats.items():
+			var.set(name in matched)
+			values[name] = name in matched
+		self.save_state_now()
+		self.update_sidebar_stats()
+		self.status(f"selected {len(matched)} suggested workflow(s) for {job['slug']}")
+
+	def select_proposed_workflows_for_file(self, file_name):
+		"""Select the suggested workflow(s) for every prompt in one file.
+
+		The per-card ◎ button applies one prompt's suggestion; a pack of 44
+		prompts needs the same choice once for the whole file. A file's
+		suggestion is the union of its prompts' suggestions, so a per-model
+		music pack selects its own graph and a Markdown pack selects every
+		workflow its *For:* blocks name.
+		"""
+		keys = self.md_jobs.get(file_name, [])
+		if not keys:
+			self.status(f"no prompts found in {file_name}")
+			return
+		matched = launch.proposed_workflow_names(
+			[self.jobs[key] for key in keys], self.wf_paths)
+		if not matched:
+			self.status(f"no suggested workflow is installed for {file_name}")
+			return
+		values = self.st.setdefault("workflows", {})
+		for name, (var, _label) in self.wf_stats.items():
+			var.set(name in matched)
+			values[name] = name in matched
+		self.save_state_now()
+		self.update_sidebar_stats()
+		self.status(f"selected {len(matched)} suggested workflow(s) for "
+					f"{len(keys)} prompt(s) in {file_name}")
 
 	def reset_workflows(self):
 		self.st.pop("workflows", None)
 		self.save_state_now()
 		self._build_side_lists()
 		self.update_sidebar_stats()
-		self.status("using each prompt’s workflow defaults")
+		self.status("all workflows enabled by default")
 
 	# --------------------------------------------- select / deselect all
 	# One write for the whole list, then the widgets are repainted from state
@@ -1974,7 +2011,9 @@ class App(tk.Tk):
 			if issues is None:   # a bulk run filters its cards before calling
 				self.status(f"'{job['slug']}' is disabled - enable it first")
 			return 0
-		blocks = [job.get("caption", "")] + list(job.get("workflow_prompts", {}).values())
+		blocks = ([job.get("caption", "")] +
+			list(job.get("workflow_prompts", {}).values()) +
+			[p.get("text") or p.get("style") or "" for p in job.get("model_prompts", {}).values()])
 		if not any((text or "").strip() for text in blocks):
 			# an empty draft card: never send a blank prompt to a model
 			message = "this prompt has no text yet - use Edit prompt first"
@@ -2524,58 +2563,42 @@ class App(tk.Tk):
 				self._audio_buttons.get(path, set()).discard(button)
 
 	def stop_audio(self):
-		"""Stop and reap the current player before another file is started.
-
-		Keeping at most one live ffplay process is important on audio devices
-		that mix streams even after a button switches to a different take.
-		"""
-		process, path = self._audio_process, self._audio_path
-		# Clear ownership first so repeated clicks and the poll tick cannot stop
-		# or repaint a newer preview.
-		self._audio_process = self._audio_path = None
+		"""Stop the current track but keep the one native player reusable."""
+		path = self._audio_path
+		try:
+			self._audio_player.stop()
+		except Exception as error:
+			self.status(f"Could not stop audio preview: {error}")
+			return False
+		self._audio_path = None
 		if path is not None:
 			self._paint_audio_buttons(path)
-		if process is None:
-			return
-		try:
-			if process.poll() is None:
-				# Kill and synchronously reap before returning: starting a new
-				# preview while an old ffplay still owns the device can mix audio
-				# or leave a player behind. ffplay is our direct child, so kill()
-				# is immediate and wait() releases the process handle as well.
-				process.kill()
-			process.wait()
-		except (OSError, ProcessLookupError, ChildProcessError):
-			pass
+		return True
 
 	def preview_audio(self, path):
 		path = Path(path)
 		if path == self._audio_path:
 			self.stop_audio()
 			return
-		player = shutil.which("ffplay")
-		if not player:
-			self.status("Audio preview needs ffplay. Install FFmpeg with ffplay on PATH.")
+		if not self.stop_audio():
 			return
-		self.stop_audio()
 		try:
-			process = subprocess.Popen(
-				[player, "-nodisp", "-autoexit", "-loglevel", "error", "-i", str(path)],
-				stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-		except OSError as error:
-			self.status(f"Cannot start audio preview: {error}")
+			self._audio_player.play(path)
+		except Exception as error:
+			self.status(f"Cannot play audio preview: {error}")
 			return
-		self._audio_process, self._audio_path = process, path
+		self._audio_path = path
 		self._paint_audio_buttons(path)
 
 	def _poll_audio(self):
-		process = self._audio_process
-		if process is not None:
-			code = process.poll()
-			if code is not None and process is self._audio_process:
-				self.stop_audio()
-				if code:
-					self.status(f"Audio preview failed (ffplay exited with code {code})")
+		if self._audio_path is None:
+			return
+		try:
+			if not self._audio_player.playing:
+				self.stop_audio()  # release the completed stream; keep the player
+		except Exception as error:
+			self.status(f"Audio preview failed: {error}")
+			self.stop_audio()
 
 	def _schedule_music_tree_publish(self):
 		"""Debounce audio collection, then let Music Tree build its own index."""
@@ -2802,6 +2825,24 @@ class App(tk.Tk):
 	def _paint_selection(self, scroll=False):
 		target = (self.cards.get(self.visible_keys[self.selected])
 				  if 0 <= self.selected < len(self.visible_keys) else None)
+		selected_key = self.visible_keys[self.selected] if 0 <= self.selected < len(self.visible_keys) else None
+		selected_job = self.jobs.get(selected_key) if selected_key else None
+		proposed = set(launch.proposed_for(selected_job)) if selected_job else set()
+		for name, (row, check, label) in self.wf_rows.items():
+			match = (Path(name).stem in proposed or
+				launch.workflow_adapter(Path(name).stem) in proposed)
+			colour = RECOMMEND if match else PANEL
+			row.configure(bg=colour)
+			check.configure(bg=colour, activebackground=colour)
+			label.configure(bg=colour)
+		for name, row in self.md_rows.items():
+			colour = RECOMMEND if selected_key and self.job_md.get(selected_key) == name else PANEL
+			row.configure(bg=colour)
+			for child in row.winfo_children():
+				try:
+					child.configure(bg=colour, activebackground=colour)
+				except tk.TclError:
+					pass
 		for card in self.cards.values():
 			card.paint_bg(self.card_bg(card))
 			card.set_edge(ACCENT if card is target else EDGE)
@@ -3027,6 +3068,10 @@ class App(tk.Tk):
 	def _on_close(self):
 		self._stop = True
 		self.stop_audio()
+		try:
+			self._audio_player.close()
+		except Exception:
+			pass  # shutdown must still close the gallery
 		try:
 			self.st["app"]["variations"] = int(self.spin_var.get())
 		except Exception:

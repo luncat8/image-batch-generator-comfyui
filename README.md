@@ -8,8 +8,10 @@ Extracted from `gravity-trajectory/photos/generator` so the tool is
 decoupled from any single game repo. Each game keeps its own prompts; this
 repo holds the tool, the shared workflows, and project pointers.
 
-**Zero dependencies** — Python 3.9+ standard library only. Pillow is optional
-and only makes the gallery thumbnails nicer.
+**Core tools use only Python 3.9+ standard library.** Pillow is optional and
+only makes gallery thumbnails nicer. Gallery audio preview uses the optional
+`just-playback` miniaudio backend for in-process playback without an external
+player. Enable it with `python -m pip install -r requirements-audio.txt`.
 
 ## Quickstart
 
@@ -165,8 +167,10 @@ and not just a name.
 
 `./gallery.sh` opens a Tk window with one card per caption: thumbnail, prompt
 text, target path, checkbox state (remembered in `output/<game>/state.toml`),
-variation count, and a batch button that queues the checked cards through the
-selected workflow. Cards can be deleted (with undo, files go to
+variation count, and a batch button that queues the checked cards through
+every enabled workflow. A normal run is the prompt × workflow cross-product;
+`*For:*` blocks suggest text, but do not restrict which workflows can receive
+it. Cards can be deleted (with undo, files go to
 `output/<game>/.trash/`). The project selector at the top switches between
 installed projects in-place; `+ add project…` registers an external project
 JSON for the session (persisted in `projects.json`, git-ignored).
@@ -179,7 +183,14 @@ Prompt files list appends an **empty prompt** to that exact file, reveals it
 and opens its editor; `+ prompt` in the toolbar does the same through a file
 chooser, and `+ from template` appends the selected model's default prompt
 from `prompt_templates.json` (first checked workflow that has one wins). The
-↑ / ↓ buttons on a card reorder it inside its file without rebuilding the
+small `◎` button on a prompt selects its suggested workflow(s); the same `◎`
+beside a file in the Prompt files list selects the suggested workflow(s) for
+every prompt in that file at once. Selecting a card with ↑ / ↓ highlights its
+prompt file and suggested workflow rows in the sidebar; these are suggestions
+only, and any workflow can still be checked.
+Workflow fallback text is read from `prompt_defaults.json`, keyed by workflow
+stem; it is distinct from the editor's prompt starters in `prompt_templates.json`.
+The ↑ / ↓ buttons on a card reorder it inside its file without rebuilding the
 list.
 
 The Workflows and Prompt files lists have **select all / deselect all** above
@@ -246,6 +257,8 @@ tile pack.
 
 ### Music generation
 
+python -m pip install -r requirements-audio.txt
+
 The batch CLI supports Stable Audio and YuE2 packs in JSON or plain JavaScript, collects model provenance, and writes `genre_id` into both models' sidecars. JavaScript packs are parsed directly — top-level `const` arrays (`stableAudioPrompts`, `yue2Prompts`, …) and `module.exports` both work, with no Node dependency. Runtime glue is skipped, not rejected: braceless `if (…) module.exports = …;` guards, object methods and `publish(…)` calls all load, and a composer whose `list` is filled at run time (`js/prompts.js`) is rebuilt from its sibling `js/prompts/stable-audio.js` + `js/prompts/yue2.js`, reported on one console line. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
 
 ```sh
@@ -255,7 +268,7 @@ python3 comfy_queue.py --prompts music-tree \
   --types blues --workflow audio_yue2_text2music_api --seed 4100 --variants 2
 ```
 
-When the Music Tree checkout sits next to this repo under the same parent directory, it is detected automatically: `--prompts music-tree` resolves to its `js/prompts.js`, `--prompts music-tree/stable-audio` to the per-model export, and the shipped `projects/music-tree.json` (which leaves `prompts` empty) picks the pack up without any flag. The desktop gallery also displays that discovered pack for the Music Tree project. Two sibling `const` arrays are paired per `genre_id`/`sample_id` into the composed form.
+When the Music Tree checkout sits next to this repo under the same parent directory, it is detected automatically: `--prompts music-tree` resolves to its `js/prompts.js`, `--prompts music-tree/stable-audio` to the per-model export, and the shipped `projects/music-tree.json` (which leaves `prompts` empty) picks the pack up without any flag. The desktop gallery (and the `launch.py` batch it runs) lists that checkout's two per-model packs (`stable-audio.js`, `yue2.js`) as separate prompt files, each with a `◎` button that selects its own proposed workflow for every prompt in the file. Two sibling `const` arrays are paired per `genre_id`/`sample_id` into the composed form.
 
 After Music Tree audio takes are collected, the CLI and desktop gallery run the checkout's `tools/build-generated-index.cjs` when available. That canonical builder copies compatible takes into the Music Tree checkout's `generated/` asset tree and refreshes `generated/index.js`, so the site's Generated tab can play them. Node.js must be on `PATH`; source renders and sidecars remain in this generator's configured output folder.
 

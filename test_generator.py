@@ -46,7 +46,7 @@ class GeneratorTests(unittest.TestCase):
 		self.assertEqual(len(items[-1]['texts']), 2)
 		jobs = core.make_jobs(items, settings(), ['image_moss_image_t2i'])
 		self.assertEqual(len(jobs), 19)
-		self.assertTrue(jobs[-1]['target'].endswith('career/circus-2.jpg'))
+		self.assertTrue(jobs[-1]['target'].endswith('career/circus-2__image_moss_image_t2i.jpg'))
 
 	def test_arc_pack_preserved(self):
 		config, _ = core.load_project(ARC_PROJECT)
@@ -81,15 +81,15 @@ class GeneratorTests(unittest.TestCase):
 				self.assertEqual(seed['inputs']['noise_seed' if video else
 					'seed' if seed is seed_node else core.SEED_PRIMITIVES[seed['class_type']]], 123)
 
-	def test_video_filtering_is_graph_based(self):
+	def test_image_and_video_prompts_cross_all_text_workflows(self):
 		items = core.read_prompts(JOKE_MD)
 		jobs = core.make_jobs(items, settings(), list(core.WORKFLOWS))
-		image_graphs = [stem for stem, path in core.WORKFLOWS.items()
-			if core.workflow_media(json.loads(Path(path).read_text())) == 'image']
-		# 3 captions x every image graph + 2 video captions
-		self.assertEqual(len(jobs), 3 * len(image_graphs) + 2)
-		for job in jobs:
-			self.assertEqual(job['situation'] == 'video', 'video' in job['workflow'])
+		text_graphs = [stem for stem, path in core.WORKFLOWS.items()
+			if core.workflow_media(json.loads(Path(path).read_text())) in ('image', 'video')]
+		self.assertEqual(len(jobs), len(items) * len(text_graphs))
+		self.assertEqual({job['workflow'] for job in jobs}, set(text_graphs))
+		self.assertTrue(any(job['situation'] == 'video' and 'image_' in job['workflow'] for job in jobs))
+		self.assertTrue(any(job['situation'] != 'video' and 'video' in job['workflow'] for job in jobs))
 
 	def test_extra_data_embeds_a_loadable_skeleton_workflow(self):
 		# ComfyUI's frontend replays extra_pnginfo.workflow in app.loadGraphData;
@@ -210,7 +210,7 @@ class GeneratorTests(unittest.TestCase):
 			self.assertTrue(all(key in job for key in ('aspect_ratio', 'megapixels', 'caption', 'filename', 'slug', 'category')))
 		self.assertEqual(len({j['slug'] for j in jobs}), 19)
 		video = json.loads(VIDEO_WF.read_text())
-		self.assertFalse(launch.compatible(video, jobs[0]))
+		self.assertTrue(launch.compatible(video, jobs[0]))
 
 
 	def test_gallery_filenames_map_to_their_prompt(self):
@@ -332,6 +332,66 @@ class GeneratorTests(unittest.TestCase):
 			finally:
 				launch.use_project(previous)
 
+	def test_music_tree_composer_lists_its_two_model_packs(self):
+		"""A composer is listed as stable-audio.js and yue2.js, not as the
+		merged prompts.js, so each file can select its own proposed workflow."""
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			project = root / 'music-tree.json'
+			project.write_text(json.dumps(dict(name='music-tree', prompts=[],
+				workflows='workflows', output='out')))
+			checkout = root / 'music-tree'
+			(checkout / 'js' / 'prompts').mkdir(parents=True)
+			composer = checkout / 'js' / 'prompts.js'
+			composer.write_text("const generationPrompts = {models: {'stable-audio': {}, "
+				"yue2: {}}, list: [], publish() { return this; }};\n"
+				"if (typeof module !== 'undefined' && module.exports) "
+				"module.exports = generationPrompts;\n", encoding='utf-8')
+			(checkout / 'js' / 'prompts' / 'stable-audio.js').write_text(
+				"const stableAudioPrompts = [{genre_id: 'blues', sample_id: 'main', "
+				"seconds: 30, steps: 8, text: 'Blues'}];\n", encoding='utf-8')
+			(checkout / 'js' / 'prompts' / 'yue2.js').write_text(
+				"const yue2Prompts = [{genre_id: 'blues', sample_id: 'main', "
+				"lyrics: '', style: 'Delta blues'}];\n", encoding='utf-8')
+			previous = launch.PROJECT_PATH
+			try:
+				launch.use_project(project)
+				with patch.object(core.prompt_js, 'find_checkout', return_value=composer):
+					paths = launch.find_prompt_mds()
+			finally:
+				launch.use_project(previous)
+			self.assertEqual([p.name for p in paths], ['stable-audio.js', 'yue2.js'])
+			self.assertTrue(core.prompt_js.is_composer(composer))
+
+	def test_static_pack_with_siblings_is_not_expanded(self):
+		"""A pack with a real list is data, not a composer: siblings exist
+		beside it, but the gallery lists the pack itself."""
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			project = root / 'music-tree.json'
+			project.write_text(json.dumps(dict(name='music-tree', prompts=[],
+				workflows='workflows', output='out')))
+			checkout = root / 'music-tree'
+			(checkout / 'js' / 'prompts').mkdir(parents=True)
+			pack = checkout / 'js' / 'prompts.js'
+			pack.write_text("module.exports = {list: [{genre_id: 'blues', "
+				"stable: {text: 'x', seconds: 30}, yue2: {style: 'y'}}]};",
+				encoding='utf-8')
+			(checkout / 'js' / 'prompts' / 'stable-audio.js').write_text(
+				"const stableAudioPrompts = [{genre_id: 'blues', seconds: 30, text: 'x'}];",
+				encoding='utf-8')
+			(checkout / 'js' / 'prompts' / 'yue2.js').write_text(
+				"const yue2Prompts = [{genre_id: 'blues', style: 'y'}];", encoding='utf-8')
+			previous = launch.PROJECT_PATH
+			try:
+				launch.use_project(project)
+				with patch.object(core.prompt_js, 'find_checkout', return_value=pack):
+					paths = launch.find_prompt_mds()
+			finally:
+				launch.use_project(previous)
+			self.assertEqual(paths, [pack])
+			self.assertFalse(core.prompt_js.is_composer(pack))
+
 	def test_music_tree_audio_publisher_uses_checkouts_index_builder(self):
 		import prompt_js
 		with tempfile.TemporaryDirectory() as directory:
@@ -398,14 +458,64 @@ class GeneratorTests(unittest.TestCase):
 			card, = launch.parse_prompts(pack)
 			self.assertTrue(launch.enabled_for(card, Path(moss + '.json'), {}))
 			self.assertFalse(launch.enabled_for(card, Path(moss + '.json'), {'workflows': {moss + '.json': False}}))
-			self.assertFalse(launch.enabled_for(card, Path('not-listed.json'), {}))
+			self.assertTrue(launch.enabled_for(card, Path('not-listed.json'), {}))
 			self.assertEqual(launch.caption_for(card, krea), 'moon, craters')
 			moved = pack.rename(root / 'moved.md')
 			new, = launch.parse_prompts(moved)
 			self.assertEqual(launch.job_state_key(pack, card), launch.job_state_key(moved, new))
 			self.assertEqual(card['slug'], new['slug'])
 			moved.write_text(f'### 1 · art · Moon → `art/moon.jpg`\n*For: {moss}*\n> Only Moss\n', encoding='utf-8')
-			self.assertEqual(core.texts_for(core.read_prompts(moved)[0], krea), [])
+			self.assertEqual(core.texts_for(core.read_prompts(moved)[0], krea), ['Only Moss'])
+
+	def test_prompt_defaults_are_workflow_specific_fallbacks(self):
+		with tempfile.TemporaryDirectory() as directory:
+			path = Path(directory) / 'defaults.json'
+			path.write_text(json.dumps({'version': 1, 'defaults': {'image_moss_image_t2i': 'generic fallback'}}))
+			self.assertEqual(core.prompt_defaults(path), {'image_moss_image_t2i': 'generic fallback'})
+			self.assertEqual(launch.prompt_defaults(path), {'image_moss_image_t2i': 'generic fallback'})
+			with patch.object(launch, 'PROMPT_DEFAULTS_FILE', path):
+				self.assertEqual(launch.caption_for({'caption': '', 'texts': [''], 'fallback_texts': [],
+					'workflow_prompts': {}}, 'image_moss_image_t2i'), 'generic fallback')
+			self.assertIsNone(launch.caption_for({'caption': '', 'texts': [''], 'fallback_texts': [],
+				'workflow_prompts': {}}, 'missing-workflow'))
+			with patch.object(core, 'PROMPT_DEFAULTS_FILE', path):
+				self.assertEqual(core.texts_for({'texts': [''], 'fallback_texts': [],
+					'workflow_prompts': {}}, 'image_moss_image_t2i'), ['generic fallback'])
+
+	def test_workflow_preferences_are_suggestions_not_batch_filters(self):
+		card = {'workflow_prompts': {'image_moss_image_t2i': 'specific'},
+			'fallback_texts': [], 'texts': ['specific'], 'caption': 'specific'}
+		self.assertEqual(launch.proposed_for(card), ('image_moss_image_t2i',))
+		for name in ('image_moss_image_t2i', 'video_ltx', 'other'):
+			self.assertTrue(launch.enabled_for(card, Path(name + '.json'), {}))
+		self.assertFalse(launch.enabled_for(card, Path('video_ltx.json'),
+			{'workflows': {'video_ltx.json': False}}))
+
+	def test_proposed_workflow_names_unions_a_file(self):
+		wfs = [Path('audio_stable_audio_3_medium_api.json'),
+			Path('audio_yue2_text2music_api.json'), Path('image_moss_image_t2i.json')]
+		stable = {'adapter': 'stable-audio', 'media': 'audio'}
+		yue = {'adapter': 'yue2', 'media': 'audio'}
+		self.assertEqual(launch.proposed_workflow_names([stable], wfs),
+			['audio_stable_audio_3_medium_api.json'])
+		self.assertEqual(launch.proposed_workflow_names([stable, yue], wfs),
+			['audio_stable_audio_3_medium_api.json', 'audio_yue2_text2music_api.json'])
+		self.assertEqual(launch.proposed_workflow_names(
+			[{'workflow_prompts': {'image_moss_image_t2i': 'x'}}], wfs),
+			['image_moss_image_t2i.json'])
+
+	def test_audio_owners_map_per_model_jobs_to_their_own_adapter(self):
+		stable = {'media': 'audio', 'type': 'blues', 'sample_id': 'main',
+			'model_prompts': {'stable-audio': {'text': 'x'}}}
+		yue = {'media': 'audio', 'type': 'blues', 'sample_id': 'main',
+			'model_prompts': {'yue2': {'style': 'y'}}}
+		cue = {'media': 'audio', 'type': 'launch', 'sample_id': 'impact',
+			'adapter': 'stable-audio'}
+		owners = launch.audio_owners({'s': stable, 'y': yue, 'c': cue})
+		self.assertEqual(owners[('stable-audio', 'blues', 'main')], 's')
+		self.assertEqual(owners[('yue2', 'blues', 'main')], 'y')
+		self.assertEqual(owners[('stable-audio', 'launch', 'impact')], 'c')
+		self.assertEqual(owners[('yue2', 'launch', 'impact')], 'c')
 
 	def test_prompt_templates_append_edit_and_reorder(self):
 		templates = launch.prompt_templates()
@@ -610,11 +720,11 @@ class GeneratorTests(unittest.TestCase):
 				with self.subTest(pack=pack), self.assertRaises(SystemExit):
 					core.music.read_pack(path)
 
-	def test_supports_keeps_music_prompt_packs_model_specific(self):
+	def test_audio_prompts_cross_supported_models(self):
 		stable = json.loads(STABLE_WF.read_text(encoding='utf-8'))
 		music_item = dict(media='audio', adapter='yue2', situation='music', type='blues')
 		cue_item = dict(media='audio', adapter='stable-audio', situation='sound', type='launch')
-		self.assertFalse(core.music.supports(stable, music_item))
+		self.assertTrue(core.music.supports(stable, music_item))
 		self.assertTrue(core.music.supports(stable, cue_item))
 
 	def test_seed_matches_across_music_models(self):
@@ -659,6 +769,7 @@ class GeneratorTests(unittest.TestCase):
 			per_model.parent.mkdir(parents=True)
 			per_model.write_text("const stableAudioPrompts = "
 				"[{genre_id: 'blues', seconds: 30, text: 'x'}];", encoding='utf-8')
+			self.assertEqual(prompt_js.sibling_packs(pack), [per_model])
 			self.assertEqual(prompt_js.locate('music-tree/stable-audio', root=generator),
 				per_model)
 			self.assertEqual(len(core.music.read_pack(prompt_js.read(per_model))), 1)
@@ -805,7 +916,9 @@ if (typeof module !== 'undefined' && module.exports) {
 			changed = settings(out=directory, variants=2, set=['33:15.ckpt_name="other/model.safetensors"'])
 			jobs = core.make_jobs(items, base, list(core.WORKFLOWS))
 			other = core.make_jobs(items, changed, [AUDIO_WF.stem])
-			self.assertEqual([job['seed'] for job in jobs], [42, 43])
+			self.assertEqual(len(jobs), 4)
+			self.assertEqual([job['seed'] for job in jobs[:2]], [42, 43])
+			self.assertNotEqual(jobs[0]['workflow'], jobs[2]['workflow'])
 			self.assertEqual([job['seed'] for job in other], [42, 43])
 			self.assertTrue(all(a['target'] != b['target'] for a, b in zip(jobs, other)))
 			template = json.loads(AUDIO_WF.read_text())
@@ -831,10 +944,12 @@ if (typeof module !== 'undefined' && module.exports) {
 			items = core.read_prompts(pack)
 			args = settings(out=directory, variants=2, seed=None)
 			jobs = core.make_jobs(items, args, list(core.WORKFLOWS), auto_default=STABLE_WF.stem)
-			self.assertEqual([job['workflow'] for job in jobs], [STABLE_WF.stem] * 4)
-			self.assertEqual([job['seed'] for job in jobs], [4100, 4101, 4200, 4201])
+			self.assertEqual(len(jobs), 8)
+			self.assertEqual([job['workflow'] for job in jobs[:4]], [STABLE_WF.stem] * 4)
+			self.assertEqual([job['workflow'] for job in jobs[4:]], [AUDIO_WF.stem] * 4)
+			self.assertEqual([job['seed'] for job in jobs[:4]], [4100, 4101, 4200, 4201])
 			selected = core.select(items, 'launch', 'both')
-			self.assertEqual(core.make_jobs(selected, args, [STABLE_WF.stem]), jobs[2:])
+			self.assertEqual(core.make_jobs(selected, args, [STABLE_WF.stem]), jobs[2:4])
 			job = jobs[2]
 			graph = core.build(STABLE_WF, job, args)
 			self.assertEqual(graph['6']['inputs']['text'], 'Impact')
@@ -859,24 +974,49 @@ if (typeof module !== 'undefined' && module.exports) {
 		self.assertEqual(card['selected_adapter'], 'stable-audio')
 		self.assertEqual(launch.caption_for(card, STABLE_WF.stem), 'Stable narrative')
 		self.assertEqual(launch.caption_for(card, AUDIO_WF.stem), 'YuE tags')
+		stable_graph = launch.patch_workflow(json.loads(STABLE_WF.read_text()), card, 4100,
+			settings(no_slg=True), STABLE_WF.stem)
+		positive, *_ = core.music.stable_bindings(stable_graph)
+		self.assertEqual(positive['text'], 'Stable narrative')
 		self.assertTrue(launch.compatible(json.loads(STABLE_WF.read_text()), card))
-		self.assertFalse(launch.compatible(json.loads(AUDIO_WF.read_text()), card))
+		self.assertTrue(launch.compatible(json.loads(AUDIO_WF.read_text()), card))
 		card['selected_adapter'] = 'yue2'
-		self.assertFalse(launch.compatible(json.loads(STABLE_WF.read_text()), card))
+		self.assertTrue(launch.compatible(json.loads(STABLE_WF.read_text()), card))
 		self.assertTrue(launch.compatible(json.loads(AUDIO_WF.read_text()), card))
 		graph = launch.patch_workflow(json.loads(AUDIO_WF.read_text()), card, 4100,
 			settings(no_slg=True), AUDIO_WF.stem)
 		self.assertEqual((graph['33:36']['inputs']['value'], graph['33:37']['inputs']['value']),
 			('YuE tags', ''))
 
-	def test_gallery_routes_gravity_cue_with_yue2_checked(self):
+	def test_per_model_packs_keep_their_own_adapter_and_suggestion(self):
+		"""stable-audio.js and yue2.js are separate prompt files: each card
+		carries one model block and proposes that model's own workflow."""
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			stable = root / 'stable-audio.js'
+			stable.write_text("const stableAudioPrompts = [{genre_id: 'blues', "
+				"sample_id: 'main', seconds: 30, steps: 8, text: 'Stable blues'}];",
+				encoding='utf-8')
+			yue = root / 'yue2.js'
+			yue.write_text("const yue2Prompts = [{genre_id: 'blues', sample_id: 'main', "
+				"lyrics: '', style: 'Delta blues'}];", encoding='utf-8')
+			sjob, = launch.parse_prompts(stable)
+			yjob, = launch.parse_prompts(yue)
+		self.assertEqual(sjob['adapter'], 'stable-audio')
+		self.assertEqual(yjob['adapter'], 'yue2')
+		self.assertEqual(launch.proposed_for(sjob), ('stable-audio',))
+		self.assertEqual(launch.proposed_for(yjob), ('yue2',))
+		self.assertEqual(launch.caption_for(sjob, STABLE_WF.stem), 'Stable blues')
+		self.assertEqual(launch.caption_for(yjob, AUDIO_WF.stem), 'Delta blues')
+
+	def test_gallery_routes_gravity_cue_through_all_enabled_audio_workflows(self):
 		with tempfile.TemporaryDirectory() as directory:
 			pack = Path(directory) / 'cues.json'
 			pack.write_text(json.dumps(dict(aim=[], armed=[], fly=[dict(
 				id='loop', text='Bright synth arpeggio', seconds=5, steps=8)], launch=[])))
 			card, = launch.parse_prompts(pack)
 			self.assertTrue(launch.enabled_for(card, STABLE_WF, {}))
-			self.assertFalse(launch.enabled_for(card, AUDIO_WF, {}))
+			self.assertTrue(launch.enabled_for(card, AUDIO_WF, {}))
 			state = {'workflows': {STABLE_WF.name: False, AUDIO_WF.name: True}}
 			self.assertEqual([p for p in (STABLE_WF, AUDIO_WF) if launch.enabled_for(card, p, state)], [AUDIO_WF])
 			yue = json.loads(AUDIO_WF.read_text())
@@ -926,44 +1066,60 @@ if (typeof module !== 'undefined' && module.exports) {
 		line = Image.new('RGB', (1, 4), 'white')
 		self.assertIs(half_shift(line), line)
 
-	@unittest.skipUnless(importlib.util.find_spec('tkinter'), 'Tkinter is not installed')
-	def test_inline_audio_preview_switches_and_resets_on_exit(self):
-		from gallery import App
+	def test_audio_preview_reuses_one_native_player_and_stops_before_switch(self):
+		from audio_preview import ReusableAudioPlayer
 
+		events = []
+		class FakeBackend:
+			playing = False
+			def load_file(self, path):
+				events.append(('load', path))
+			def play(self):
+				self.playing = True
+				events.append(('play',))
+			def stop(self):
+				self.playing = False
+				events.append(('stop',))
+			def close(self):
+				events.append(('close',))
+
+		instances = []
+		def make_backend():
+			backend = FakeBackend()
+			instances.append(backend)
+			return backend
+
+		player = ReusableAudioPlayer(make_backend)
 		a, b = Path('first take.opus'), Path('second take.flac')
-		a_button, b_button = Mock(), Mock()
-		app = SimpleNamespace(_audio_path=None, _audio_process=None,
-			_audio_buttons={a: {a_button}, b: {b_button}}, status=Mock())
-		for method in (App._paint_audio_buttons, App.stop_audio):
-			setattr(app, method.__name__, method.__get__(app))
-		first, second = Mock(), Mock()
-		first.poll.side_effect = lambda: 0 if first.kill.called else None
-		second.poll.return_value = None
-		with patch('gallery.shutil.which', return_value='/ffplay'), \
-				patch('gallery.subprocess.Popen', side_effect=[first, second]) as play:
-			App.preview_audio(app, a)
-			self.assertIn('-nodisp', play.call_args.args[0])
-			self.assertEqual(play.call_args.args[0][-1], str(a))
-			self.assertEqual(a_button.configure.call_args.kwargs['text'], '■ Stop')
-			self.assertIn('bg', a_button.configure.call_args.kwargs)
-			App.preview_audio(app, b)
-			first.kill.assert_called_once()
-			first.wait.assert_called_once_with()
-			self.assertEqual(a_button.configure.call_args.kwargs['text'], '▶ Play')
-			self.assertEqual(b_button.configure.call_args.kwargs['text'], '■ Stop')
-			App.preview_audio(app, b)
-			second.kill.assert_called_once()
-			self.assertEqual(b_button.configure.call_args.kwargs['text'], '▶ Play')
-			self.assertEqual(play.call_count, 2)
+		player.play(a)
+		self.assertTrue(player.playing)
+		player.play(b)
+		self.assertTrue(player.playing)
+		self.assertEqual(player.path, b)
+		self.assertEqual(len(instances), 1)
+		self.assertEqual(events, [('load', str(a)), ('play',), ('stop',),
+			('load', str(b)), ('play',)])
+		player.stop()
+		self.assertFalse(player.playing)
+		self.assertIsNone(player.path)
+		player.close()
+		self.assertEqual(len(instances), 1)
+		self.assertEqual(events[-2:], [('stop',), ('close',)])
 
-		app._audio_path, app._audio_process = a, first
-		App._poll_audio(app)
-		self.assertIsNone(app._audio_process)
-		a_button.configure.assert_called_with(text='▶ Play')
-		with patch('gallery.shutil.which', return_value=None), patch('gallery.subprocess.Popen') as play:
-			App.preview_audio(app, a)
-			play.assert_not_called()
-			self.assertIn('ffplay', app.status.call_args.args[0])
+	def test_audio_preview_does_not_load_a_new_track_if_stop_fails(self):
+		from audio_preview import ReusableAudioPlayer
+
+		backend = Mock()
+		backend.playing = True
+		player = ReusableAudioPlayer(lambda: backend)
+		player.play('already-playing.opus')
+		backend.reset_mock()
+		backend.stop.side_effect = OSError('device did not stop')
+		with self.assertRaisesRegex(OSError, 'did not stop'):
+			player.play('must-not-overlap.flac')
+		backend.load_file.assert_not_called()
+		backend.play.assert_not_called()
+		self.assertEqual(player.path, Path('already-playing.opus'))
 
 	@unittest.skipUnless(importlib.util.find_spec('tkinter'), 'Tkinter is not installed')
 	def test_disabled_prompt_file_is_removed_from_gallery_prompt_list(self):
@@ -1053,14 +1209,18 @@ if (typeof module !== 'undefined' && module.exports) {
 					self.assertEqual(core.main(options + ['--prompts', str(pack), '--seed', '42']), 0)
 					self.assertEqual(core.main(options + ['--collect']), 0)
 					count = len(requests)
-					self.assertEqual(core.main(options + ['--prompts', str(pack)]), 0)
+					self.assertEqual(core.main(options + ['--prompts', str(pack), '--seed', '42']), 0)
 					self.assertEqual(len(requests), count)
-				audio, = (root / 'music').rglob('*.flac')
+				audios = list((root / 'music').rglob('*.flac'))
+				self.assertTrue(audios)
+				audio = next(path for path in audios
+					if json.loads(path.with_suffix('.flac.json').read_text())['workflow'] == STABLE_WF.stem)
 				self.assertEqual(audio.read_bytes(), b'fixture-media')
 				metadata = json.loads(audio.with_suffix('.flac.json').read_text())
 				self.assertEqual(metadata['genre_id'], 'blues')
-				self.assertEqual(metadata['workflow'], AUDIO_WF.stem)
-				self.assertEqual(metadata['checkpoint'], 'yue2_3b_int8_convrot.safetensors')
+				self.assertEqual(metadata['workflow'], STABLE_WF.stem)
+				self.assertEqual({json.loads(path.with_suffix('.flac.json').read_text())['workflow']
+					for path in audios}, {STABLE_WF.stem, AUDIO_WF.stem})
 				self.assertEqual(metadata['seed'], 42)
 
 				cues = root / 'cues.json'
@@ -1072,11 +1232,11 @@ if (typeof module !== 'undefined' && module.exports) {
 						'--out', str(out), '--server', f'http://127.0.0.1:{server.server_port}',
 						'--prompts', str(cues), '--wait']), 0)
 				page, count = build_audition(out)
-				self.assertEqual(count, 1)
+				self.assertEqual(count, 2)
 				audition = page.read_text()
 				self.assertIn('Impact &lt;test&gt;', audition)
 				self.assertIn('steps: 10', audition)
-				take, = out.rglob('take-1.flac')
+				take, = out.glob(f'launch/{STABLE_WF.stem}/**/take-1.flac')
 				self.assertIn(take.relative_to(out).as_posix(), audition)
 
 				with contextlib.redirect_stdout(io.StringIO()):

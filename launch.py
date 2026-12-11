@@ -17,6 +17,7 @@ import comfy_queue as core
 
 HERE = Path(__file__).resolve().parent
 PROMPT_TEMPLATES_FILE = HERE / 'prompt_templates.json'
+PROMPT_DEFAULTS_FILE = HERE / 'prompt_defaults.json'
 
 
 def _default_project():
@@ -231,14 +232,19 @@ def find_prompt_mds():
 
 	The shipped Music Tree project intentionally keeps ``prompts`` empty so
 	its checkout remains the source of truth. Make that same adjacent checkout
-	visible to the desktop gallery as the CLI already does.
+	visible to the desktop gallery as the CLI already does. A composer pack
+	(``js/prompts.js``) is listed as its two per-model files, so Stable Audio
+	and YuE2 prompts stay separate and each file can select its own proposed
+	workflow; the gallery's Run batch reads the same list, so its saved
+	prompt checkboxes keep matching the batch's job keys.
 	"""
 	paths = [BASE / p for p in CONFIG['prompts']]
 	identity = f'{CONFIG.get("name", "")} {PROJECT_PATH.stem}'.casefold()
 	if not paths and core.prompt_js.CHECKOUT in identity:
 		pack = core.prompt_js.find_checkout(HERE)
 		if pack is not None:
-			paths.append(pack)
+			siblings = core.prompt_js.sibling_packs(pack)
+			paths.extend(siblings if siblings and core.prompt_js.is_composer(pack) else [pack])
 	return paths
 
 
@@ -285,6 +291,11 @@ def prompt_templates(path=None):
 		raise SystemExit(f'{path}: templates must be an object keyed by workflow stem')
 	return {str(stem): (entry.get('text', '') if isinstance(entry, dict) else str(entry))
 		for stem, entry in rows.items() if (entry.get('text') if isinstance(entry, dict) else entry)}
+
+
+def prompt_defaults(path=None):
+	"""Read optional workflow-specific fallback prompt text."""
+	return core.prompt_defaults(path or PROMPT_DEFAULTS_FILE)
 
 
 def _quoted(text):
@@ -512,29 +523,85 @@ def workflow_adapter(stem):
 
 
 def enabled_for(job, workflow, state):
-	preferred = core.preferred_workflows(job)
-	if job.get('model_prompts'):
-		adapter = workflow_adapter(workflow.stem)
-		default = adapter == job.get('selected_adapter')
-	else:
-		default = workflow.stem in preferred if preferred else workflow.stem == CONFIG.get('default_workflow')
-	return state.get('workflows', {}).get(workflow.name, default)
+	# With no saved choice, every installed workflow participates in the
+	# prompt × workflow batch. *For:* blocks are suggestions, not a filter.
+	return state.get('workflows', {}).get(workflow.name, True)
 
 
 def preferred_for(job):
 	return core.preferred_workflows(job)
 
 
+def proposed_for(job):
+	"""Workflow stems suggested by this prompt, not enforced as a filter."""
+	if job.get('workflow_prompts'):
+		return tuple(job['workflow_prompts'])
+	if job.get('model_prompts'):
+		return tuple(job['model_prompts'])
+	return tuple(core.preferred_workflows(job)) or (CONFIG.get('default_workflow'),)
+
+
+def proposed_workflow_names(jobs, wf_paths):
+	"""Installed workflow file names suggested by a group of prompts.
+
+	The union of their suggestions, in the order the sidebar lists the
+	workflows. A per-model music pack names one graph; a Markdown pack names
+	every workflow its *For:* blocks mention.
+	"""
+	proposed = set()
+	for job in jobs:
+		proposed.update(proposed_for(job))
+	return [path.name for path in wf_paths
+		if path.stem in proposed or workflow_adapter(path.stem) in proposed]
+
+
+def audio_owners(jobs):
+	"""(adapter, type, sample_id) -> job key for collected audio renders.
+
+	A music-pack job carries its own model block(s): a composed pack has both,
+	a per-model file exactly one. A legacy cue has no block and may render
+	through either supported audio graph, so it stays mapped to both.
+	"""
+	owners = {}
+	for key, job in jobs.items():
+		if job.get('media') != 'audio':
+			continue
+		adapters = tuple(job.get('model_prompts', {})) or ('stable-audio', 'yue2')
+		for adapter in adapters:
+			owners[(adapter, job['type'], job['sample_id'])] = key
+	return owners
+
+
 def caption_for(job, workflow):
+	"""Resolve a prompt for any workflow without treating *For:* as a lock.
+
+	Use an exact model/workflow block first, then the item's untagged text,
+	then another authored block as generic text, and finally an optional
+	workflow-specific default from prompt_defaults.json.
+	"""
+	text = None
 	if job.get('model_prompts'):
 		adapter = workflow_adapter(workflow)
 		prompt = job['model_prompts'].get(adapter)
-		text = prompt.get('text') if prompt else None
-	elif workflow in job.get('workflow_prompts', {}):
+		if prompt:
+			text = prompt.get('text') or prompt.get('style')
+	if not text and workflow in job.get('workflow_prompts', {}):
 		text = job['workflow_prompts'][workflow]
-	else:
-		text = job['caption'] if job.get('fallback_texts', job['texts']) else None
-	# a blank caption is a draft card the gallery has not filled in yet
+	if not text:
+		fallback = job.get('fallback_texts', job.get('texts', [])) or []
+		text = next((value for value in fallback if value and value.strip()), None)
+	if not text:
+		text = next((value for value in job.get('workflow_prompts', {}).values()
+			if value and value.strip()), None)
+	if not text and job.get('model_prompts'):
+		for prompt in job['model_prompts'].values():
+			text = prompt.get('text') or prompt.get('style')
+			if text and text.strip():
+				break
+	if not text:
+		text = prompt_defaults().get(workflow)
+	if not text:
+		text = job.get('caption')
 	return text if text and text.strip() else None
 
 
@@ -554,7 +621,7 @@ def parse_prompts(path):
 			if item.get('media') == 'audio' and item.get('genre_id'):
 				model = item['adapter']
 				prompt = {key: item[key] for key in ('text', 'style', 'lyrics', 'seconds', 'steps') if key in item}
-				key = (item['genre_id'], item['sample_id'])
+				key = (item['genre_id'], item.get('type'), item['sample_id'])
 				if key not in audio_groups:
 					job['model_prompts'] = {model: prompt}
 					audio_groups[key] = job
@@ -568,7 +635,8 @@ def parse_prompts(path):
 		job['adapter'] = 'music-pack' if len(available) > 1 else next(iter(available))
 		job['selected_adapter'] = 'stable-audio' if 'stable-audio' in available else next(iter(available))
 		job.update(available[job['selected_adapter']])
-		job['caption'] = available[job['selected_adapter']]['text']
+		selected_prompt = available[job['selected_adapter']]
+		job['caption'] = selected_prompt.get('text') or selected_prompt.get('style') or ''
 	return jobs
 
 
@@ -658,10 +726,16 @@ def patch_workflow(template, job, seed, args, workflow=None):
 	job_data = dict(job, text=caption)
 	if job.get('model_prompts'):
 		adapter = core.music.adapter(template)
-		job_data.update(job['model_prompts'][adapter])
+		model_prompt = job['model_prompts'].get(adapter)
+		if model_prompt:
+			job_data.update(model_prompt)
+		job_data['text'] = caption
 		job_data['adapter'] = adapter
+	target = Path(job['filename'])
+	if workflow and job.get('media') != 'audio':
+		target = target.with_stem(f'{target.stem}__{workflow}')
 	graph = core.patch_graph(template, dict(job_data,
-		target=job['filename'], seed=seed, workflow=workflow, variant=0), settings)
+		target=str(target), seed=seed, workflow=workflow, variant=0), settings)
 	nid, name = slg_slot(graph)
 	if nid is not None:
 		graph[nid]['inputs'][name] = not args.no_slg

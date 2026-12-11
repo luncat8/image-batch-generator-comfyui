@@ -1,0 +1,2 @@
+# Optional in-process gallery audio playback (supports FLAC and Ogg Opus wheels).
+just-playback>=1.0,<2

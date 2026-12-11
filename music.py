@@ -152,16 +152,10 @@ def adapter(graph):
 
 
 def supports(graph, item):
-	model = adapter(graph)
-	if model is None:
-		return False
-	# Music Tree has curated, intentionally different prompts per model. Gravity's
-	# text-only cues remain reusable as YuE2 style prompts.
-	if item.get('model_prompts'):
-		return model in item['model_prompts'] and model == item.get('selected_adapter', model)
-	if item.get('situation') == 'music':
-		return model == item.get('adapter')
-	return model == item.get('adapter') or (model == 'yue2' and item.get('adapter') == 'stable-audio')
+	# Audio prompts are reusable across the supported audio graphs. The graph
+	# owns model-specific inputs not present in the prompt (lyrics, duration,
+	# steps, etc.); its exported values remain the defaults.
+	return adapter(graph) is not None
 
 
 def stable_bindings(graph):
@@ -187,8 +181,12 @@ def stable_bindings(graph):
 def patch_stable(graph, job, args):
 	positive, latent, sampler, _, _ = stable_bindings(graph)
 	positive['text'] = job['text']
-	latent['seconds'] = job['seconds']
-	sampler['steps'] = job['steps'] if args.steps is None else args.steps
+	if job.get('seconds') is not None:
+		latent['seconds'] = job['seconds']
+	if job.get('steps') is not None:
+		sampler['steps'] = job['steps']
+	if args.steps is not None:
+		sampler['steps'] = args.steps
 	sampler['seed'] = job['seed']
 	if args.cfg is not None:
 		sampler['cfg'] = args.cfg

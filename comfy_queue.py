@@ -43,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 # and raised IndexError on a shallow standalone checkout.)
 ROOT = HERE
 REPO = ROOT  # backwards-compatible alias
+PROMPT_DEFAULTS_FILE = HERE / 'prompt_defaults.json'
 MANIFEST = HERE / 'queue-manifest.json'
 manifest_path = MANIFEST
 MANIFEST_NAME = 'queue-manifest.json'
@@ -294,12 +295,42 @@ def validate_item_ids(items):
 			seen.add(identity)
 
 
+def prompt_defaults(path=None):
+	"""Optional workflow-specific fallback prompts, separate from starters."""
+	path = Path(path or PROMPT_DEFAULTS_FILE)
+	try:
+		data = json.loads(path.read_text(encoding='utf-8'))
+	except FileNotFoundError:
+		return {}
+	except (OSError, ValueError) as error:
+		raise SystemExit(f'cannot read prompt defaults {path}: {error}')
+	if not isinstance(data, dict):
+		raise SystemExit(f'{path}: expected a JSON object')
+	rows = data.get('defaults', data)
+	if not isinstance(rows, dict):
+		raise SystemExit(f'{path}: defaults must be an object keyed by workflow stem')
+	defaults = {}
+	for stem, entry in rows.items():
+		if isinstance(entry, dict):
+			entry = entry.get('text', '')
+		if not isinstance(stem, str) or not isinstance(entry, str):
+			raise SystemExit(f'{path}: default keys and prompt values must be strings')
+		if entry.strip():
+			defaults[stem] = entry.strip()
+	return defaults
+
+
 def texts_for(item, workflow):
 	preferred = item.get('workflow_prompts', {})
 	if workflow in preferred:
 		texts = [preferred[workflow]]
 	else:
-		texts = item.get('fallback_texts', item['texts'])
+		texts = item.get('fallback_texts', item.get('texts', [])) or []
+		if not any(text and text.strip() for text in texts):
+			texts = item.get('texts', []) or []
+		if not any(text and text.strip() for text in texts):
+			default = prompt_defaults().get(workflow)
+			texts = [default] if default else []
 	# blank strings are draft cards (empty prompts): never queue those
 	return [text for text in texts if text and text.strip()]
 
@@ -478,7 +509,19 @@ def workflow_media(graph):
 
 def compatible(graph, item):
 	media = item.get('media', 'video' if item['situation'] == 'video' else 'image')
-	return workflow_media(graph) == media and (media != 'audio' or music.supports(graph, item))
+	graph_media = workflow_media(graph)
+	if media == 'audio' or graph_media == 'audio':
+		return media == graph_media and music.supports(graph, item)
+	# Image and video prompt graphs both consume the same text slot. Leave all
+	# unspecified graph inputs at their exported defaults. A graph without the
+	# shared prompt marker is not a runnable member of the cross-product.
+	if media not in ('image', 'video') or graph_media not in ('image', 'video'):
+		return False
+	try:
+		prompt_slot(graph)
+		return True
+	except SystemExit:
+		return False
 
 
 def patch_audio(workflow, job, args):
@@ -708,8 +751,26 @@ def existing(target):
 
 
 def make_jobs(items, args, workflows, auto_default=None):
+	# `auto_default` remains accepted for older callers; preferences now only
+	# choose text and never suppress a prompt/workflow pair.
 	jobs = []
 	audio_targets = set()
+	# Music Tree exports one row per model; combine stable/YuE2 into one
+	# prompt identity so each workflow gets the right authored block once.
+	grouped, audio_groups = [], {}
+	for item in items:
+		if item.get('media') == 'audio' and item.get('genre_id'):
+			key = (item['genre_id'], item.get('type'), item['sample_id'])
+			if key not in audio_groups:
+				copy = dict(item, model_prompts={})
+				audio_groups[key] = copy
+				grouped.append(copy)
+			model = item.get('adapter')
+			audio_groups[key]['model_prompts'][model] = {
+				key: item[key] for key in ('text', 'style', 'lyrics', 'seconds', 'steps') if key in item}
+		else:
+			grouped.append(item)
+	items = grouped
 	for workflow in workflows:
 		graph = json.loads(Path(WORKFLOWS[workflow]).read_text(encoding='utf-8'))
 		audio = workflow_media(graph) == 'audio'
@@ -718,9 +779,18 @@ def make_jobs(items, args, workflows, auto_default=None):
 		for item in items:
 			if not compatible(graph, item):
 				continue
-			if auto_default is not None and workflow not in (preferred_workflows(item) or (auto_default,)):
-				continue
-			texts = texts_for(item, workflow)
+			job_source = item
+			if audio and item.get('model_prompts'):
+				model = music.adapter(graph)
+				model_data = item['model_prompts'].get(model)
+				if model_data is None:
+					model_data = next(iter(item['model_prompts'].values()), {})
+				job_source = dict(item, **model_data)
+				if model_data.get('text'):
+					job_source['texts'] = [model_data['text']]
+				elif model_data.get('style'):
+					job_source['texts'] = [model_data['style']]
+			texts = texts_for(job_source, workflow)
 			if not texts:
 				continue
 			# A career caption writes one card per quoted paragraph; the deck
@@ -729,7 +799,7 @@ def make_jobs(items, args, workflows, auto_default=None):
 			pictures = (len(texts) if item['situation'] in ('career', 'video')
 				else args.variants)
 			for variant in range(pictures):
-				job = dict(item)
+				job = dict(job_source)
 				job['text'] = texts[variant % len(texts)]
 				job['workflow'] = workflow
 				job['variant'] = variant
@@ -758,7 +828,9 @@ def make_jobs(items, args, workflows, auto_default=None):
 					target = target_path(job, args.out)
 					if job.get('item_id'):
 						target = Path(args.out) / 'items' / job['item_id'] / workflow / f'take-{variant + 1}{target.suffix}'
-					elif job.get('workflow_prompts'):
+					else:
+						# A matrix run renders each prompt through multiple graphs;
+						# keep legacy non-ID outputs separate too.
 						target = target.with_stem(f'{target.stem}__{workflow}')
 					job['target'] = display(target)
 				jobs.append(job)
@@ -1074,12 +1146,9 @@ def main(argv=None):
 	if args.workflow is not None:
 		jobs = make_jobs(picked, args, resolve_workflow(args.workflow))
 	else:
-		default = config.get('default_workflow') or default_workflow()
-		wanted = dict.fromkeys(name for item in picked for name in (preferred_workflows(item) or (default,)))
-		missing = wanted.keys() - WORKFLOWS.keys()
-		if missing:
-			raise SystemExit(f'preferred workflows not found: {", ".join(sorted(missing))}')
-		jobs = make_jobs(picked, args, wanted, auto_default=default)
+		# By default queue the selected prompt set through every installed
+		# workflow; *For:* only chooses the caption, never suppresses a graph.
+		jobs = make_jobs(picked, args, WORKFLOWS)
 
 	for workflow in dict.fromkeys(job['workflow'] for job in jobs):
 		if args.set:

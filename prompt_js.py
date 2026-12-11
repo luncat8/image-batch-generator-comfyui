@@ -558,6 +558,34 @@ def find_checkout(root=None):
 	return None
 
 
+def is_composer(path):
+	"""True when a pack's own `list` is empty and filled at run time.
+
+	Music Tree's ``js/prompts.js`` is the composer: its static ``list`` is
+	empty and ``publish()`` fills it from the sibling per-model packs. A pack
+	with a real list is data, not a composer, even when siblings exist.
+	"""
+	try:
+		pack = _load(path)
+		return _composer_rows(path, pack, []) is not None
+	except SystemExit:
+		return False
+
+
+def sibling_packs(pack):
+	"""Per-model prompt files beside a composer pack, in MODEL_PACKS order.
+
+	Music Tree's ``js/prompts.js`` publishes by pairing
+	``js/prompts/stable-audio.js`` and ``js/prompts/yue2.js``. A UI that lists
+	the two model packs as separate prompt files asks for these siblings; a
+	checkout without them returns an empty list, so the composed pack still
+	stands in for itself.
+	"""
+	directory = Path(pack).resolve().parent / 'prompts'
+	return [directory / f'{model}.js' for model in MODEL_PACKS
+		if (directory / f'{model}.js').is_file()]
+
+
 def publish_audio(source, root=None):
 	"""Copy collected audio into a nearby Music Tree checkout and rebuild its index.
 

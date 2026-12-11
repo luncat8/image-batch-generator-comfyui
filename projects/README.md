@@ -87,22 +87,49 @@ new IDs. Legacy packs without IDs work as before.
   filenames. The SD1.5 and JSON stems above are illustrative; install suitable
   workflows or replace the stems with names in your project. Image workflows
   still need the `##prompt` input marker.
-- Each `*For:*` starts one prompt block and marks its workflow as preferred for
-  that item. List several stems separated by commas to share one block. Line
-  breaks and indentation inside the block are preserved; JSON is passed as
-  prompt text, not interpreted as workflow settings. The batch CLI skips a
-  graph's optional prompt refiner for these model-specific blocks.
-- An optional untagged quote must come **before** the first `*For:*`. It is a
-  fallback for another workflow you explicitly enable or request. With no
-  fallback, other workflows skip the item. Without any `*For:*`, the project
-  default applies. A gallery card with an ID or `*For:*` stays one card; use
-  separate IDs for separate assets rather than using blank quotes as assets.
-- The gallery and its **Run batch** button use these preferences automatically.
-  Workflow checkboxes override the automatic selection; **Reset to prompt
-  defaults** restores it. The standalone CLI uses preferences unless you pass
-  `--workflow` explicitly. Its ID-based renders are saved under
-  `items/<id>/<workflow>/take-N.<ext>`, so model outputs do not overwrite one
-  another. Untagged legacy filename rules are unchanged.
+- Each `*For:*` starts a prompt block and marks the workflow(s) it was written
+  for. List several stems separated by commas to share one block. Line breaks
+  and indentation inside the block are preserved; JSON is passed as prompt
+  text, not interpreted as workflow settings. This is a visual suggestion,
+  never a compatibility lock.
+- An optional untagged quote must come **before** the first `*For:*`. A run
+  uses the exact workflow block when present, otherwise the untagged quote,
+  then another authored block as generic text, then an optional workflow
+  default. Defaults are stored separately in `prompt_defaults.json`, keyed by
+  installed workflow stem. `prompt_templates.json` remains for starters used
+  by **+ from template**.
+- The gallery and batch CLI run every enabled prompt through every enabled
+  text workflow by default (including image captions in video workflows and
+  vice versa); workflow graph inputs not supplied by a prompt stay at their
+  exported defaults. Audio prompts cross between supported audio workflows,
+  using the matching model block when available. The small `◎` button on a
+  prompt selects its suggested workflow(s); the same button beside a file in
+  the Prompt files list selects the suggested workflow(s) for every prompt in
+  that file. Selecting a prompt by clicking its caption or using the arrow keys
+  highlights its prompt file and suggested workflows in the sidebar. You can still enable any other workflow. Workflow checkboxes are
+  batch filters; **Reset workflow selection** enables all workflows again.
+  ID-based renders are saved under
+  `items/<id>/<workflow>/take-N.<ext>`; legacy filename outputs gain a
+  `__<workflow>` suffix so the cross-product never overwrites another graph’s render.
+
+## Workflow prompt defaults
+
+`prompt_defaults.json` is an optional repository-level fallback map, separate
+from `prompt_templates.json`. Add a workflow stem and default prompt text when
+an item has no applicable text block:
+
+```json
+{
+  "version": 1,
+  "defaults": {
+    "image_moss_image_t2i": "A detailed subject description, composed as a clear image prompt."
+  }
+}
+```
+
+An item-specific exact block or fallback always wins. If the file is missing or
+its `defaults` map is empty, the workflow receives another authored prompt
+block when available; otherwise that prompt/workflow pair is skipped.
 
 ## Editing prompts in the gallery
 
