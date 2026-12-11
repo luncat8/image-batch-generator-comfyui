@@ -246,14 +246,16 @@ tile pack.
 
 ### Music generation
 
-The batch CLI supports Stable Audio and YuE2 packs in JSON or CommonJS JavaScript (the latter needs Node on `PATH`), collects model provenance, and writes `genre_id` into both models' sidecars. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
+The batch CLI supports Stable Audio and YuE2 packs in JSON or plain JavaScript, collects model provenance, and writes `genre_id` into both models' sidecars. JavaScript packs are parsed directly — top-level `const` arrays (`stableAudioPrompts`, `yue2Prompts`, …) and `module.exports` both work, with no Node dependency. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
 
 ```sh
-python3 comfy_queue.py --prompts ../../music-tree/js/prompts.js \
+python3 comfy_queue.py --prompts music-tree \
   --types blues --workflow audio_stable_audio_3_medium_api --seed 4100 --variants 2
-python3 comfy_queue.py --prompts ../../music-tree/js/prompts.js \
+python3 comfy_queue.py --prompts music-tree \
   --types blues --workflow audio_yue2_text2music_api --seed 4100 --variants 2
 ```
+
+When the Music Tree checkout sits next to this repo under the same parent directory, it is detected automatically: `--prompts music-tree` resolves to its `js/prompts.js`, `--prompts music-tree/stable-audio` to the per-model export, and the shipped `projects/music-tree.json` (which leaves `prompts` empty) picks the pack up without any flag. Two sibling `const` arrays are paired per `genre_id`/`sample_id` into the composed form.
 
 See the [Music Tree plan and commands](projects/music-tree-plan.md), [audio pack format](projects/README.md), and centralized [prompt-writing skills](skills/README.md).
 

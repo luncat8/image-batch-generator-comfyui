@@ -1,26 +1,385 @@
-"""Read CommonJS prompt packs using the Node runtime, without Python JS deps."""
-import json
-import shutil
-import subprocess
+"""Load CommonJS prompt packs without leaving Python.
+
+Music Tree's prompt files are data, not programs: `const` arrays of plain
+objects plus an optional `module.exports`. A small recursive-descent parser
+reads them directly — no Node runtime, no Python JavaScript packages.
+Supported syntax: `const`/`let`/`var` declarations (optionally `export const`),
+`module.exports = ...` / `export default ...`, single- and double-quoted and
+backtick strings, numbers, booleans, null, comments, trailing commas, object
+shorthand (`{ stableAudioPrompts }`) and references to earlier consts.
+
+When the Music Tree checkout sits next to this generator under the same
+parent directory, `find_checkout()` discovers its `js/prompts.js`, so
+`--prompts music-tree` loads the pack with no configuration.
+"""
+import re
 from pathlib import Path
 
-RUNNER = "process.stdout.write(JSON.stringify(require(process.argv[1])))"
+HERE = Path(__file__).resolve().parent  # the generator checkout
+CHECKOUT = 'music-tree'                 # sibling checkout directory name
+PACK_PATH = Path('js') / 'prompts.js'   # composed pack inside a checkout
+CATALOG = Path('js') / 'catalog.js'     # Music Tree marker for renamed checkouts
+MODEL_PACKS = ('stable-audio', 'yue2')  # per-model exports beside the pack
+
+IDENT = re.compile(r'[A-Za-z_$][\w$]*')
+NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?')
+HEX = '0123456789abcdefABCDEF'
+ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 'f': '\f', 'v': '\v', '0': '\0'}
+
+
+class _Source:
+	"""Cursor over the JS text: skips comments and reports 1-based lines."""
+
+	def __init__(self, text, name):
+		self.text, self.name, self.pos = text, name, 0
+
+	def fail(self, why):
+		line = self.text.count('\n', 0, min(self.pos, len(self.text))) + 1
+		raise SystemExit(f'{self.name}:{line}: {why}')
+
+	def done(self):
+		return self.pos >= len(self.text)
+
+	def blank(self):
+		"""Skip whitespace, // line comments and /* block comments */."""
+		text, size = self.text, len(self.text)
+		while self.pos < size:
+			ch = text[self.pos]
+			if ch in ' \t\r\n':
+				self.pos += 1
+			elif text.startswith('//', self.pos):
+				end = text.find('\n', self.pos)
+				self.pos = size if end < 0 else end + 1
+			elif text.startswith('/*', self.pos):
+				end = text.find('*/', self.pos + 2)
+				if end < 0:
+					self.fail('unterminated /* comment')
+				self.pos = end + 2
+			else:
+				return
+
+	def literal(self, word):
+		"""Consume `word` when it is the next token (word tokens need a boundary)."""
+		self.blank()
+		if not self.text.startswith(word, self.pos):
+			return False
+		end = self.pos + len(word)
+		if word[-1].isalnum() or word[-1] in '_$':
+			tail = self.text[end:end + 1]
+			if tail and (tail.isalnum() or tail in '_$'):
+				return False
+		self.pos = end
+		return True
+
+	def expect(self, word):
+		if not self.literal(word):
+			self.fail(f'expected {word!r}')
+
+	def word(self):
+		self.blank()
+		match = IDENT.match(self.text, self.pos)
+		if not match:
+			self.fail('unexpected end of file' if self.done()
+				else f'unexpected {self.text[self.pos:self.pos + 1]!r}')
+		self.pos = match.end()
+		return match.group()
+
+	def semicolon(self):
+		self.blank()
+		if self.text.startswith(';', self.pos):
+			self.pos += 1
+
+	# ------------------------------------------------------------ values
+
+	def value(self, bindings):
+		self.blank()
+		if self.done():
+			self.fail('unexpected end of file (missing value)')
+		ch = self.text[self.pos]
+		if ch == '{':
+			return self.object(bindings)
+		if ch == '[':
+			return self.array(bindings)
+		if ch in '\'"`':
+			return self.string()
+		if ch.isdigit() or ch in '+-.':
+			return self.number()
+		word = self.word()
+		if word == 'true':
+			return True
+		if word == 'false':
+			return False
+		if word in ('null', 'undefined'):
+			return None
+		if word in bindings:
+			return bindings[word]
+		self.fail(f'unsupported value {word!r}; prompt packs hold plain data')
+
+	def object(self, bindings):
+		self.pos += 1  # {
+		result = {}
+		while True:
+			self.blank()
+			if self.done():
+				self.fail("unclosed '{' object")
+			if self.text.startswith('}', self.pos):
+				self.pos += 1
+				return result
+			ch = self.text[self.pos]
+			key = self.string() if ch in '\'"`' else self.word()
+			self.blank()
+			if self.text.startswith(':', self.pos):
+				self.pos += 1
+				result[key] = self.value(bindings)
+			elif key in bindings:
+				result[key] = bindings[key]  # shorthand: { stableAudioPrompts }
+			else:
+				self.fail(f'unknown object key {key!r}; '
+					'shorthand needs a matching const')
+			self.blank()
+			if self.literal(','):
+				continue
+			self.expect('}')
+			return result
+
+	def array(self, bindings):
+		self.pos += 1  # [
+		result = []
+		while True:
+			self.blank()
+			if self.done():
+				self.fail("unclosed '[' array")
+			if self.text.startswith(']', self.pos):
+				self.pos += 1
+				return result
+			result.append(self.value(bindings))
+			self.blank()
+			if self.literal(','):
+				continue
+			self.expect(']')
+			return result
+
+	def string(self):
+		quote = self.text[self.pos]
+		self.pos += 1
+		out = []
+		while True:
+			if self.done():
+				self.fail(f'unterminated {quote} string')
+			ch = self.text[self.pos]
+			if ch == quote:
+				self.pos += 1
+				return ''.join(out)
+			if ch == '\\':
+				out.append(self.escape())
+			elif quote == '`' and self.text.startswith('${', self.pos):
+				self.fail('template ${...} interpolation is not '
+					'supported; use plain quoted strings')
+			else:
+				out.append(ch)
+				self.pos += 1
+
+	def escape(self):
+		self.pos += 1  # the backslash
+		if self.done():
+			self.fail('unterminated string escape')
+		ch = self.text[self.pos]
+		self.pos += 1
+		if ch == 'u':
+			if self.text.startswith('{', self.pos):
+				end = self.text.find('}', self.pos)
+				if end < 0:
+					self.fail('unterminated \\u{...} escape')
+				code, self.pos = self.text[self.pos + 1:end], end + 1
+			else:
+				code, self.pos = self.text[self.pos:self.pos + 4], self.pos + 4
+			if len(code) < 4 or not all(c in HEX for c in code):
+				self.fail(f'bad \\u escape \\u{code}')
+			return chr(int(code, 16))
+		if ch == 'x':
+			code = self.text[self.pos:self.pos + 2]
+			if len(code) < 2 or not all(c in HEX for c in code):
+				self.fail(f'bad \\x escape \\x{code}')
+			self.pos += 2
+			return chr(int(code, 16))
+		if ch in '\r\n':
+			return ''  # line continuation
+		return ESCAPES.get(ch, ch)
+
+	def number(self):
+		match = NUMBER.match(self.text, self.pos)
+		if not match:
+			self.fail('bad number')
+		self.pos = match.end()
+		text = match.group()
+		return float(text) if any(c in text for c in '.eE') else int(text)
+
+	# -------------------------------------------------------- statements
+
+	def declare(self, bindings):
+		for keyword in ('const', 'let', 'var'):
+			if self.literal(keyword):
+				break
+		else:
+			self.blank()
+			peek = IDENT.match(self.text, self.pos)
+			self.fail('expected a const/let/var data declaration or '
+				f"module.exports, found {peek.group()!r}" if peek else
+				'expected a const/let/var data declaration or module.exports')
+		while True:
+			name = self.word()
+			self.expect('=')
+			bindings[name] = self.value(bindings)
+			if not self.literal(','):
+				return self.semicolon()
+
+
+def parse(text, name):
+	"""Parse top-level data declarations into (bindings, exports)."""
+	source = _Source(text, name)
+	bindings, exports = {}, None
+	while True:
+		source.blank()
+		if source.done():
+			return bindings, exports
+		if source.literal('module'):
+			source.expect('.')
+			source.expect('exports')
+			source.expect('=')
+			exports = source.value(bindings)
+			source.semicolon()
+		elif source.literal('export'):
+			if source.literal('default'):
+				exports = source.value(bindings)
+				source.semicolon()
+			else:
+				source.declare(bindings)
+		else:
+			source.declare(bindings)
+
+
+def model_of(name):
+	"""Map a prompt-array name to its model block ('stable'/'yue2'), else None."""
+	lowered = name.casefold()
+	if 'stable' in lowered:
+		return 'stable'
+	if 'yue' in lowered:
+		return 'yue2'
+	return None
+
+
+def pair(lists, name):
+	"""Fold model-specific arrays into composed rows keyed by genre/sample."""
+	rows, index = [], {}
+	for array_name, block_rows in lists:
+		block = model_of(array_name)
+		for position, row in enumerate(block_rows, 1):
+			if not isinstance(row, dict):
+				raise SystemExit(f'{name}: {array_name}[{position}] must be an object')
+			key = (row.get('genre_id'), row.get('sample_id', 'main'))
+			composed = index.get(key)
+			if composed is None:
+				composed = {'genre_id': key[0], 'sample_id': key[1]}
+				index[key] = composed
+				rows.append(composed)
+			if block in composed:
+				raise SystemExit(f'{name}: duplicate {block} prompt for {key[0]}/{key[1]}')
+			composed[block] = row
+	return {'list': rows}
+
+
+def pack_of(bindings, exports, name):
+	"""Pick the pack: an explicit export, else the declared prompt arrays."""
+	source = exports if exports is not None else bindings
+	if not isinstance(source, (dict, list)):
+		raise SystemExit(f'{name}: expected const arrays or module.exports, '
+			f'got {type(source).__name__}')
+	if isinstance(source, list):
+		return source
+	if 'list' in source or 'samples' in source:
+		return source
+	lists = [(key, value) for key, value in source.items() if isinstance(value, list)]
+	if not lists:
+		raise SystemExit(f'{name}: no prompt arrays found; declare '
+			'const prompts = [...] or set module.exports')
+	if len(lists) == 1:
+		return lists[0][1]
+	modeled = [(key, value) for key, value in lists if model_of(key)]
+	if not modeled:
+		return source  # e.g. a Gravity cue pack: read_pack knows the shape
+	if len(modeled) != len(lists):
+		unmodeled = ', '.join(key for key, _ in lists if not model_of(key))
+		raise SystemExit(f'{name}: cannot tell which model {unmodeled} holds; '
+			'name arrays stable*/yue* or export one pack via module.exports')
+	return pair(modeled, name)
 
 
 def read(path):
-	path = Path(path).resolve()
-	exe = shutil.which('node')
-	if not exe:
-		raise SystemExit('--prompts *.js needs Node on PATH; export JSON with '
-			'music-tree/tools/export-generation-prompts.cjs instead')
+	"""Parse a prompt pack file into Python data for music.read_pack."""
+	path = Path(path)
 	try:
-		result = subprocess.run([exe, '-e', RUNNER, str(path)], capture_output=True,
-			text=True, encoding='utf-8', check=True)
-	except subprocess.CalledProcessError as err:
-		detail = err.stderr.strip()
-		raise SystemExit(f'{path}: node could not read the prompt file' +
-			(f'\n{detail}' if detail else ''))
-	try:
-		return json.loads(result.stdout)
-	except (ValueError, TypeError) as err:
-		raise SystemExit(f'{path}: prompt file did not return JSON ({err})')
+		text = path.read_text(encoding='utf-8-sig')
+	except OSError as err:
+		raise SystemExit(f'{path}: cannot read the prompt file ({err})')
+	bindings, exports = parse(text, path.name)
+	return pack_of(bindings, exports, path.name)
+
+
+# ------------------------------------------------------------- discovery
+
+def find_checkout(root=None):
+	"""The sibling Music Tree checkout's prompt pack, or None.
+
+	The generator and the Music Tree checkout usually sit side by side in one
+	parent directory; scanning that parent finds the pack with no setup. A
+	renamed checkout still matches when it carries Music Tree's js/catalog.js.
+	"""
+	root = Path(root or HERE).resolve()
+	for shared in dict.fromkeys((root.parent, root)):
+		if not shared.is_dir():
+			continue
+		named = marked = None
+		for child in sorted(shared.iterdir()):
+			if not child.is_dir() or child.resolve() == root:
+				continue
+			pack = child / PACK_PATH
+			if not pack.is_file():
+				continue
+			if child.name.casefold() == CHECKOUT:
+				named = named or pack
+			elif marked is None and (child / CATALOG).is_file():
+				marked = pack
+		if named or marked:
+			return named or marked
+	return None
+
+
+def locate(source, base=None, root=None):
+	"""Resolve a prompt-pack value to an existing file, or None.
+
+	Accepts a real pack path, a directory holding js/prompts.js, or the
+	sibling Music Tree checkout by name ('music-tree', optionally
+	'music-tree/stable-audio' or 'music-tree/yue2' for its per-model exports).
+	"""
+	rel = Path(source).expanduser()
+	candidates = [rel] if rel.is_absolute() else (
+		[Path(base) / rel] if base is not None else []) + [rel]
+	for path in (candidate.resolve() for candidate in candidates):
+		if path.is_dir():
+			pack = path / PACK_PATH
+			return pack if pack.is_file() else None
+		if path.is_file():
+			return path
+	if CHECKOUT not in rel.as_posix().casefold():
+		return None
+	checkout = find_checkout(root)
+	if checkout is None:
+		return None
+	for model in MODEL_PACKS:
+		if rel.as_posix().casefold().endswith(f'/{model}'):
+			# the pack lives at <checkout>/js/prompts.js; per-model exports
+			# sit beside it at <checkout>/js/prompts/<model>.js
+			checkout_root = checkout.parent.parent
+			per_model = checkout_root / 'js' / 'prompts' / f'{model}.js'
+			return per_model if per_model.is_file() else checkout
+	return checkout

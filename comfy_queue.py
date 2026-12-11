@@ -943,7 +943,9 @@ def main(argv=None):
 	parser.add_argument('--project', default=None,
 		help='project configuration JSON (default: gravity, else the first '
 			'project found in projects/)')
-	parser.add_argument('--prompts', action='append', help='Markdown, JSON, or CommonJS JavaScript prompt pack (repeatable; .js needs Node)')
+	parser.add_argument('--prompts', action='append', help='Markdown, JSON, or '
+		'JavaScript prompt pack (repeatable; a sibling music-tree checkout is '
+		'found automatically, e.g. --prompts music-tree)')
 	parser.add_argument('--workflow-dir', help='directory of API workflow JSON templates')
 	parser.add_argument('--prefix', default=None, help='ComfyUI output prefix')
 	parser.add_argument('--server', default=DEFAULT_SERVER,
@@ -1023,9 +1025,27 @@ def main(argv=None):
 		except ComfyError as err:
 			raise SystemExit(str(err))
 
-	paths = [Path(p).resolve() for p in args.prompts] if args.prompts else [base / p for p in config['prompts']]
+	sources = ([(value, None) for value in args.prompts] if args.prompts
+		else [(value, base) for value in config['prompts']])
+	paths = []
+	for source, pack_base in sources:
+		pack = prompt_js.locate(source, pack_base)
+		if pack is None:
+			hint = ''
+			auto = prompt_js.find_checkout()
+			if auto:
+				hint = (f' (detected the Music Tree pack at {auto}; '
+					f'pass --prompts {prompt_js.CHECKOUT} to use it)')
+			raise SystemExit(f'prompt pack not found: {source}{hint}')
+		paths.append(pack)
 	if not paths:
-		raise SystemExit('no prompt packs configured; pass --prompts PATH')
+		auto = prompt_js.find_checkout()
+		if prompt_js.CHECKOUT in f'{config["name"]} {Path(args.project).stem}'.casefold() \
+				and auto:
+			print(f'auto-detected Music Tree prompt pack: {auto}')
+			paths = [auto]
+		else:
+			raise SystemExit('no prompt packs configured; pass --prompts PATH')
 	items = project_items([item for path in paths for item in read_prompts(path)], config)
 	validate_item_ids(items)
 	if args.list:

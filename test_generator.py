@@ -447,33 +447,98 @@ class GeneratorTests(unittest.TestCase):
 			finally:
 				launch.use_project(previous)
 
-	@unittest.skipUnless(shutil.which('node'), 'node is not installed')
 	def test_js_prompt_pack_binds_both_models(self):
 		import prompt_js
-		pack = """const prompts = {list: [{genre_id:'blues', sample_id:'main',
-			stable:{text:'TrackType: Music, Genre: Blues', seconds:30, steps:8},
-			yue2:{style:'Delta blues, instrumental guitar', lyrics:''}}]};
-		if (typeof module !== 'undefined' && module.exports) module.exports = prompts;"""
+		stable_text = 'TrackType: Music, Genre: Blues'
+		yue_style = 'Delta blues, instrumental guitar'
+		packs = [
+			# Music Tree style: plain const arrays, no module.exports needed.
+			"""const stableAudioPrompts = [
+				{ genre_id: 'blues', sample_id: 'main', seconds: 30, steps: 8,
+					text: 'TrackType: Music, Genre: Blues' },
+				{ genre_id: 'jazz', seconds: 20, text: 'TrackType: Music, Genre: Jazz' },
+			];
+			const yue2Prompts = [
+				{ genre_id: 'blues', style: 'Delta blues, instrumental guitar' },
+				{ genre_id: 'jazz', style: 'Cool jazz combos' },
+			];""",
+			# an explicit export of the composed list
+			"""module.exports = {list: [{genre_id:'blues', sample_id:'main',
+				stable:{text:'TrackType: Music, Genre: Blues', seconds:30, steps:8},
+				yue2:{style:'Delta blues, instrumental guitar', lyrics:''}}]};""",
+			# composed rows straight in one const (no list wrapper)
+			"""const prompts = [{genre_id: 'blues', sample_id: 'main',
+				stable: {text: 'TrackType: Music, Genre: Blues', seconds: 30, steps: 8},
+				yue2: {style: 'Delta blues, instrumental guitar', lyrics: ''}}];""",
+			# one flat model-specific array (js/prompts/stable-audio.js shape)
+			"""const stableAudioPrompts = [{genre_id: 'blues', sample_id: 'main',
+				seconds: 30, steps: 8, text: 'TrackType: Music, Genre: Blues'}];""",
+		]
 		with tempfile.TemporaryDirectory() as tmp:
 			path = Path(tmp) / 'music prompts.js'
-			path.write_text(pack, encoding='utf-8')
-			items = core.music.read_pack(prompt_js.read(path))
-		self.assertEqual(len(items), 2)
-		stable = next(item for item in items if item['adapter'] == 'stable-audio')
-		yue = next(item for item in items if item['adapter'] == 'yue2')
-		self.assertEqual(stable['genre_id'], 'blues')
-		self.assertEqual((stable['text'], stable['seconds'], stable['steps']),
-			('TrackType: Music, Genre: Blues', 30, 8))
-		self.assertEqual((yue['style'], yue['lyrics']), ('Delta blues, instrumental guitar', ''))
+			for pack in packs:
+				path.write_text(pack, encoding='utf-8')
+				items = core.music.read_pack(prompt_js.read(path))
+				stable = next(item for item in items if item['adapter'] == 'stable-audio')
+				self.assertEqual(stable['genre_id'], 'blues')
+				self.assertEqual((stable['text'], stable['seconds'], stable['steps']),
+					(stable_text, 30, 8))
+				if len(items) > 1:
+					yue = next(item for item in items if item['adapter'] == 'yue2')
+					self.assertEqual((yue['style'], yue['lyrics']), (yue_style, ''))
+		self.assertEqual(stable['sample_id'], 'main')
 		flat_stable, = core.music.read_pack([{'genre_id': 'blues', 'text': 'flat stable',
 			'seconds': 20}])
 		flat_yue, = core.music.read_pack([{'genre_id': 'blues', 'style': 'flat YuE'}])
 		self.assertEqual((flat_stable['adapter'], flat_stable['steps']), ('stable-audio', 8))
 		self.assertEqual((flat_yue['adapter'], flat_yue['sample_id']), ('yue2', 'main'))
 
-	@unittest.skipUnless(shutil.which('node'), 'node is not installed')
-	def test_js_prompt_pack_rejects_bad_rows(self):
+	def test_js_prompt_pack_parses_js_syntax(self):
 		import prompt_js
+		pack = (
+			"const title = 'Blues \"takes\"';  // line comment\n"
+			"/* block\n   comment */\n"
+			"const seconds = 30;\n"
+			"const stableAudioPrompts = [\n"
+			"\t{\n"
+			"\t\t'genre_id': \"blues\", sample_id: 'main', seconds, steps: 8,\n"
+			"\t\ttext: `A raw Delta blues shuffle at 92 BPM`,\n"
+			"\t},\n"
+			"];\n"
+			"const yue2Prompts = [{genre_id: 'blues', style: 'Delta \\'blues\\''}];\n"
+			"export default { stableAudioPrompts, yue2Prompts, title, seconds };\n")
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'syntax.js'
+			path.write_text(pack, encoding='utf-8')
+			items = core.music.read_pack(prompt_js.read(path))
+			stable, = [item for item in items if item['adapter'] == 'stable-audio']
+			yue, = [item for item in items if item['adapter'] == 'yue2']
+			self.assertEqual(stable['text'], 'A raw Delta blues shuffle at 92 BPM')
+			self.assertEqual((stable['seconds'], stable['steps']), (30, 8))
+			self.assertEqual(yue['style'], "Delta 'blues'")
+			path.write_text("export const stableAudioPrompts = "
+				"[{genre_id: 'blues', seconds: 4.5, text: 'x'}];", encoding='utf-8')
+			item, = core.music.read_pack(prompt_js.read(path))
+		self.assertEqual((item['adapter'], item['seconds']), ('stable-audio', 4.5))
+
+	def test_js_prompt_pack_rejects_bad_files(self):
+		import prompt_js
+		broken = [
+			'const prompts = [;',                               # syntax error
+			'throw new Error("bad prompt source");',            # not a data file
+			'const stableAudioPrompts = []; const extra = [];',  # ambiguous arrays
+			'const audio = `intro ${genre}`;',                  # interpolation
+			'const prompts = {list: [5]};',                     # rows must be objects
+		]
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'broken.js'
+			for text in broken:
+				path.write_text(text, encoding='utf-8')
+				with self.subTest(text=text), self.assertRaises(SystemExit) as err:
+					prompt_js.read(path)
+				self.assertIn(path.name, str(err.exception))
+
+	def test_music_pack_rejects_bad_rows(self):
 		bad_packs = [
 			{'list': [{'genre_id': 'blues', 'yue2': {'lyrics': ''}}]},
 			{'list': [{'genre_id': 'blues', 'stable': {'text': 'x', 'seconds': 0}}]},
@@ -487,11 +552,6 @@ class GeneratorTests(unittest.TestCase):
 				path.write_text(json.dumps(pack), encoding='utf-8')
 				with self.subTest(pack=pack), self.assertRaises(SystemExit):
 					core.music.read_pack(path)
-			broken = Path(tmp) / 'throws.js'
-			broken.write_text("throw new Error('bad prompt source');", encoding='utf-8')
-			with self.assertRaises(SystemExit) as err:
-				prompt_js.read(broken)
-			self.assertIn(broken.name, str(err.exception))
 
 	def test_supports_keeps_music_prompt_packs_model_specific(self):
 		stable = json.loads(STABLE_WF.read_text(encoding='utf-8'))
@@ -500,12 +560,11 @@ class GeneratorTests(unittest.TestCase):
 		self.assertFalse(core.music.supports(stable, music_item))
 		self.assertTrue(core.music.supports(stable, cue_item))
 
-	@unittest.skipUnless(shutil.which('node'), 'node is not installed')
 	def test_seed_matches_across_music_models(self):
 		import prompt_js
-		pack = """module.exports = {list: [{genre_id:'blues', sample_id:'main',
-			stable:{text:'Stable prompt', seconds:30, steps:8},
-			yue2:{style:'YuE prompt', lyrics:''}}]};"""
+		pack = """const stableAudioPrompts = [{genre_id:'blues', sample_id:'main',
+			seconds:30, steps:8, text:'Stable prompt'}];
+		const yue2Prompts = [{genre_id:'blues', style:'YuE prompt', lyrics:''}];"""
 		with tempfile.TemporaryDirectory() as tmp:
 			path = Path(tmp) / 'pack.js'
 			path.write_text(pack, encoding='utf-8')
@@ -520,6 +579,92 @@ class GeneratorTests(unittest.TestCase):
 		metadata = core.music.provenance(stable_graph, stable_jobs[0])
 		self.assertEqual(metadata['genre_id'], 'blues')
 		self.assertNotIn('cue', metadata)
+
+	def test_music_tree_checkout_autodetect(self):
+		import prompt_js
+		pack_text = ("module.exports = {list: [{genre_id: 'blues', sample_id: 'main', "
+			"stable: {text: 'x', seconds: 30}, yue2: {style: 'y'}}]};")
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			generator = root / 'image-batch-generator'
+			generator.mkdir()
+			checkout = root / 'music-tree'
+			(checkout / 'js').mkdir(parents=True)
+			pack = checkout / 'js' / 'prompts.js'
+			pack.write_text(pack_text, encoding='utf-8')
+			self.assertEqual(prompt_js.find_checkout(generator), pack)
+			self.assertEqual(prompt_js.locate('music-tree', root=generator), pack)
+			self.assertEqual(prompt_js.locate('../music-tree/js/prompts.js', generator), pack)
+			self.assertEqual(prompt_js.locate(str(pack), generator), pack)
+			self.assertEqual(len(core.music.read_pack(prompt_js.read(pack))), 2)
+			# per-model exports beside the composed pack
+			per_model = checkout / 'js' / 'prompts' / 'stable-audio.js'
+			per_model.parent.mkdir(parents=True)
+			per_model.write_text("const stableAudioPrompts = "
+				"[{genre_id: 'blues', seconds: 30, text: 'x'}];", encoding='utf-8')
+			self.assertEqual(prompt_js.locate('music-tree/stable-audio', root=generator),
+				per_model)
+			self.assertEqual(len(core.music.read_pack(prompt_js.read(per_model))), 1)
+			# a checkout inside the generator folder is found too
+			inside = root / 'inside' / 'generator'
+			inside.mkdir(parents=True)
+			(inside / 'music-tree' / 'js').mkdir(parents=True)
+			(inside / 'music-tree' / 'js' / 'prompts.js').write_text(pack_text, encoding='utf-8')
+			self.assertEqual(prompt_js.find_checkout(inside),
+				inside / 'music-tree' / 'js' / 'prompts.js')
+			# a renamed checkout still matches via the catalog marker
+			fork_root = root / 'renamed'
+			fork_gen = fork_root / 'generator'
+			fork_gen.mkdir(parents=True)
+			renamed = fork_root / 'music-tree-fork'
+			(renamed / 'js').mkdir(parents=True)
+			(renamed / 'js' / 'catalog.js').write_text('module.exports = {genres: []};',
+				encoding='utf-8')
+			(renamed / 'js' / 'prompts.js').write_text(pack_text, encoding='utf-8')
+			self.assertEqual(prompt_js.find_checkout(fork_gen), renamed / 'js' / 'prompts.js')
+			# nothing around: no match, and unrelated names stay unresolved
+			empty = root / 'isolated' / 'generator'
+			empty.mkdir(parents=True)
+			self.assertIsNone(prompt_js.find_checkout(empty))
+			self.assertIsNone(prompt_js.locate('textures', root=empty))
+
+	def test_cli_autodetects_music_tree_pack(self):
+		import prompt_js
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			generator = root / 'generator'
+			generator.mkdir()
+			checkout = root / 'music-tree'
+			(checkout / 'js').mkdir(parents=True)
+			(checkout / 'js' / 'prompts.js').write_text(
+				"const stableAudioPrompts = [{genre_id: 'blues', sample_id: 'main', "
+				"seconds: 30, steps: 8, text: 'Blues take'}];\n"
+				"const yue2Prompts = [{genre_id: 'blues', style: 'Delta blues'}];",
+				encoding='utf-8')
+			project = generator / 'projects' / 'music-tree.json'
+			project.parent.mkdir(parents=True)
+			project.write_text(json.dumps(dict(name='music-tree', prompts=[],
+				workflows=str(HERE / 'workflows'), output=str(root / 'out'))), encoding='utf-8')
+			blank = generator / 'projects' / 'blank.json'
+			blank.write_text(json.dumps(dict(name='blank', prompts=[],
+				workflows=str(HERE / 'workflows'), output=str(root / 'out2'))), encoding='utf-8')
+			previous = prompt_js.HERE
+			try:
+				prompt_js.HERE = generator
+				with contextlib.redirect_stdout(io.StringIO()) as printed:
+					self.assertEqual(core.main(['--project', str(project), '--list']), 0)
+				self.assertIn('auto-detected Music Tree prompt pack', printed.getvalue())
+				self.assertIn('blues', printed.getvalue())
+				with contextlib.redirect_stdout(io.StringIO()) as printed:
+					self.assertEqual(core.main(['--project', str(project),
+						'--prompts', 'music-tree', '--list']), 0)
+				self.assertIn('blues', printed.getvalue())
+				# an unrelated project is not fed music prompts silently
+				with contextlib.redirect_stdout(io.StringIO()):
+					with self.assertRaisesRegex(SystemExit, 'no prompt packs configured'):
+						core.main(['--project', str(blank), '--list'])
+			finally:
+				prompt_js.HERE = previous
 
 	def test_music_bindings_and_model_isolation(self):
 		with tempfile.TemporaryDirectory() as directory:

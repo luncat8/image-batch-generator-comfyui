@@ -36,6 +36,8 @@ def read_pack(path):
 		if not all(isinstance(row, dict) for row in pack):
 			invalid('prompt array entries must be objects')
 			return []
+		if all('stable' in row or 'yue2' in row for row in pack):
+			return rows_from_entries(pack, invalid)  # composed rows, no list wrapper
 		stable = any('text' in row or 'seconds' in row for row in pack)
 		return rows_from_entries([
 			{'genre_id': row.get('genre_id'), 'sample_id': row.get('sample_id', 'main'),

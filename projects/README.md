@@ -122,13 +122,13 @@ in the sidebar remain separate. All changes are written to the Markdown pack
 and checkbox state is saved in `state.toml`.
 
 Use **Prompt files → Add prompt files…** to attach Markdown, audio JSON, or a
-CommonJS JavaScript prompt pack to the current project. The gallery saves a
+JavaScript prompt pack to the current project. The gallery saves a
 link in the project JSON; it neither copies nor rewrites the prompt pack.
 After editing a pack in your editor, click **Refresh** to reload it. JavaScript
-packs are evaluated once by Node using `require()` (no Python JS parser or
-package is needed); install Node and keep the prompt file's `module.exports`
-guard. If the project JSON cannot be written, attach the file to a writable
-project instead.
+packs are parsed directly in Python (top-level `const` arrays and
+`module.exports`; no Node needed), so a plain `const stableAudioPrompts = [...;]`
+file works as-is. If the project JSON cannot be written, attach the file to a
+writable project instead.
 
 Music Tree's composed `js/prompts.js` can be used directly, alongside its
 flat `js/prompts/stable-audio.js` and `js/prompts/yue2.js` exports. A composed

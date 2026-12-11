@@ -2465,7 +2465,7 @@ class App(tk.Tk):
 
 	def add_prompt_files(self):
 		paths = filedialog.askopenfilenames(title="Add prompt files", initialdir=str(self.project_path.parent),
-			filetypes=[("Prompt packs", ("*.md", "*.json")), ("All files", "*")])
+			filetypes=[("Prompt packs", ("*.md", "*.json", "*.js")), ("All files", "*")])
 		if not paths:
 			return
 		try:
