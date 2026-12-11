@@ -246,6 +246,15 @@ tile pack.
 
 ### Music generation
 
-The batch CLI supports YuE2 style/lyrics packs and collects audio with model provenance. See the [Music Tree plan and commands](projects/music-tree-plan.md) and the centralized [prompt-writing skills](skills/README.md).
+The batch CLI supports Stable Audio and YuE2 packs in JSON or CommonJS JavaScript (the latter needs Node on `PATH`), collects model provenance, and writes `genre_id` into both models' sidecars. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
+
+```sh
+python3 comfy_queue.py --prompts ../../music-tree/js/prompts.js \
+  --types blues --workflow audio_stable_audio_3_medium_api --seed 4100 --variants 2
+python3 comfy_queue.py --prompts ../../music-tree/js/prompts.js \
+  --types blues --workflow audio_yue2_text2music_api --seed 4100 --variants 2
+```
+
+See the [Music Tree plan and commands](projects/music-tree-plan.md), [audio pack format](projects/README.md), and centralized [prompt-writing skills](skills/README.md).
 
 For Stable Audio 3 game cues, see [Gravity Trajectory sound compatibility](projects/gravity-sounds.md). Both audio workflows can build an offline audition page with `python tools/audio_audition.py <output-directory>`.

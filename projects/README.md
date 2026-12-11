@@ -121,14 +121,27 @@ change the individual prompt-card checkboxes; the existing prompt-file controls
 in the sidebar remain separate. All changes are written to the Markdown pack
 and checkbox state is saved in `state.toml`.
 
-Use **Prompt files → Add prompt files…** to attach Markdown or an audio JSON
-pack to the current project. The gallery saves a link in the project JSON; it
-neither copies nor rewrites the prompt pack. After editing a pack in your
-editor, click **Refresh** to reload it. If the project JSON cannot be written,
-attach the file to a writable project instead.
+Use **Prompt files → Add prompt files…** to attach Markdown, audio JSON, or a
+CommonJS JavaScript prompt pack to the current project. The gallery saves a
+link in the project JSON; it neither copies nor rewrites the prompt pack.
+After editing a pack in your editor, click **Refresh** to reload it. JavaScript
+packs are evaluated once by Node using `require()` (no Python JS parser or
+package is needed); install Node and keep the prompt file's `module.exports`
+guard. If the project JSON cannot be written, attach the file to a writable
+project instead.
+
+Music Tree's composed `js/prompts.js` can be used directly, alongside its
+flat `js/prompts/stable-audio.js` and `js/prompts/yue2.js` exports. A composed
+entry carries `genre_id`, optional `sample_id` (defaults to `main`), and
+`stable` / `yue2` blocks. Stable Audio reads `text`, `seconds`, and optional
+`steps` (default 8); YuE2 reads `style` and optional `lyrics` (default empty).
+Each model uses only its own block, so the same `--seed` and `--variants`
+compare matching genre/sample takes without reusing mismatched prompt text.
 
 Audio prompt packs for YuE2 and Stable Audio appear as cards and can be queued
-like visual prompts. Gravity cue packs default to Stable Audio; to try the
+like visual prompts. When one genre/sample has both model blocks, the gallery
+shows one card with a model-prompt switch; it selects the matching prompt and
+workflow for queueing. Gravity cue packs default to Stable Audio; to try the
 same prompts in YuE2, uncheck Stable Audio and check YuE2. The cue text goes
 into **Style**, **Lyrics** is left blank, and YuE2 uses its own duration and
 sampler defaults instead of the cue's `seconds` and `steps`.

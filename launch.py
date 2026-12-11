@@ -239,8 +239,8 @@ def attach_prompt_files(paths):
 		path = path.resolve()
 		if path in known:
 			continue
-		if path.suffix.lower() not in ('.md', '.json'):
-			raise SystemExit(f'not a Markdown or JSON prompt pack: {path}')
+		if path.suffix.lower() not in ('.md', '.json', '.js'):
+			raise SystemExit(f'not a Markdown, JSON, or JavaScript prompt pack: {path}')
 		if any(other.stem.casefold() == path.stem.casefold() for other in current + added):
 			raise SystemExit(f'an attached prompt file already uses the name {path.stem!r}')
 		known.add(path)
@@ -490,9 +490,21 @@ def reorder_prompt(path, target, delta):
 	path.write_text(''.join(prefix + [line for block in blocks for line in block]), encoding='utf-8')
 	return True
 
+def workflow_adapter(stem):
+	if 'stable_audio' in stem:
+		return 'stable-audio'
+	if 'yue2' in stem:
+		return 'yue2'
+	return None
+
+
 def enabled_for(job, workflow, state):
 	preferred = core.preferred_workflows(job)
-	default = workflow.stem in preferred if preferred else workflow.stem == CONFIG.get('default_workflow')
+	if job.get('model_prompts'):
+		adapter = workflow_adapter(workflow.stem)
+		default = adapter == job.get('selected_adapter')
+	else:
+		default = workflow.stem in preferred if preferred else workflow.stem == CONFIG.get('default_workflow')
 	return state.get('workflows', {}).get(workflow.name, default)
 
 
@@ -501,7 +513,11 @@ def preferred_for(job):
 
 
 def caption_for(job, workflow):
-	if workflow in job.get('workflow_prompts', {}):
+	if job.get('model_prompts'):
+		adapter = workflow_adapter(workflow)
+		prompt = job['model_prompts'].get(adapter)
+		text = prompt.get('text') if prompt else None
+	elif workflow in job.get('workflow_prompts', {}):
 		text = job['workflow_prompts'][workflow]
 	else:
 		text = job['caption'] if job.get('fallback_texts', job['texts']) else None
@@ -510,7 +526,7 @@ def caption_for(job, workflow):
 
 
 def parse_prompts(path):
-	jobs = []
+	jobs, audio_groups = [], {}
 	for index, item in enumerate(core.project_items(core.read_prompts(path), CONFIG)):
 		item.setdefault('aspect_ratio', '3:2')
 		item.setdefault('megapixels', 1.5)
@@ -520,8 +536,26 @@ def parse_prompts(path):
 			slug = f'{Path(path).stem}__{target.parent.name}__{target.stem}{suffix}'
 			if item.get('item_id'):
 				slug = f"item__{item['item_id']}"
-			jobs.append(dict(item, index=index + 1, category=item['situation'],
-				slug=slug, filename=target.name, caption=text))
+			job = dict(item, index=index + 1, category=item['situation'],
+				slug=slug, filename=target.name, caption=text)
+			if item.get('media') == 'audio' and item.get('genre_id'):
+				model = item['adapter']
+				prompt = {key: item[key] for key in ('text', 'style', 'lyrics', 'seconds', 'steps') if key in item}
+				key = (item['genre_id'], item['sample_id'])
+				if key not in audio_groups:
+					job['model_prompts'] = {model: prompt}
+					audio_groups[key] = job
+					jobs.append(job)
+				else:
+					audio_groups[key]['model_prompts'][model] = prompt
+				continue
+			jobs.append(job)
+	for job in audio_groups.values():
+		available = job['model_prompts']
+		job['adapter'] = 'music-pack' if len(available) > 1 else next(iter(available))
+		job['selected_adapter'] = 'stable-audio' if 'stable-audio' in available else next(iter(available))
+		job.update(available[job['selected_adapter']])
+		job['caption'] = available[job['selected_adapter']]['text']
 	return jobs
 
 
@@ -608,7 +642,12 @@ def patch_workflow(template, job, seed, args, workflow=None):
 	caption = caption_for(job, workflow)
 	if caption is None:
 		raise SystemExit(f'no caption for workflow {workflow}')
-	graph = core.patch_graph(template, dict(job, text=caption,
+	job_data = dict(job, text=caption)
+	if job.get('model_prompts'):
+		adapter = core.music.adapter(template)
+		job_data.update(job['model_prompts'][adapter])
+		job_data['adapter'] = adapter
+	graph = core.patch_graph(template, dict(job_data,
 		target=job['filename'], seed=seed, workflow=workflow, variant=0), settings)
 	nid, name = slg_slot(graph)
 	if nid is not None:

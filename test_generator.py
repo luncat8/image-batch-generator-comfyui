@@ -4,6 +4,7 @@ import contextlib
 import io
 import importlib.util
 import json
+import shutil
 import sys
 import tempfile
 import threading
@@ -446,6 +447,80 @@ class GeneratorTests(unittest.TestCase):
 			finally:
 				launch.use_project(previous)
 
+	@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+	def test_js_prompt_pack_binds_both_models(self):
+		import prompt_js
+		pack = """const prompts = {list: [{genre_id:'blues', sample_id:'main',
+			stable:{text:'TrackType: Music, Genre: Blues', seconds:30, steps:8},
+			yue2:{style:'Delta blues, instrumental guitar', lyrics:''}}]};
+		if (typeof module !== 'undefined' && module.exports) module.exports = prompts;"""
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'music prompts.js'
+			path.write_text(pack, encoding='utf-8')
+			items = core.music.read_pack(prompt_js.read(path))
+		self.assertEqual(len(items), 2)
+		stable = next(item for item in items if item['adapter'] == 'stable-audio')
+		yue = next(item for item in items if item['adapter'] == 'yue2')
+		self.assertEqual(stable['genre_id'], 'blues')
+		self.assertEqual((stable['text'], stable['seconds'], stable['steps']),
+			('TrackType: Music, Genre: Blues', 30, 8))
+		self.assertEqual((yue['style'], yue['lyrics']), ('Delta blues, instrumental guitar', ''))
+		flat_stable, = core.music.read_pack([{'genre_id': 'blues', 'text': 'flat stable',
+			'seconds': 20}])
+		flat_yue, = core.music.read_pack([{'genre_id': 'blues', 'style': 'flat YuE'}])
+		self.assertEqual((flat_stable['adapter'], flat_stable['steps']), ('stable-audio', 8))
+		self.assertEqual((flat_yue['adapter'], flat_yue['sample_id']), ('yue2', 'main'))
+
+	@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+	def test_js_prompt_pack_rejects_bad_rows(self):
+		import prompt_js
+		bad_packs = [
+			{'list': [{'genre_id': 'blues', 'yue2': {'lyrics': ''}}]},
+			{'list': [{'genre_id': 'blues', 'stable': {'text': 'x', 'seconds': 0}}]},
+			{'list': [{'genre_id': 'Blues', 'yue2': {'style': 'x'}}]},
+			{'list': [{'genre_id': 'blues', 'sample_id': 'main', 'yue2': {'style': 'x'}},
+				{'genre_id': 'blues', 'sample_id': 'main', 'yue2': {'style': 'y'}}]},
+		]
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'invalid-pack.json'
+			for pack in bad_packs:
+				path.write_text(json.dumps(pack), encoding='utf-8')
+				with self.subTest(pack=pack), self.assertRaises(SystemExit):
+					core.music.read_pack(path)
+			broken = Path(tmp) / 'throws.js'
+			broken.write_text("throw new Error('bad prompt source');", encoding='utf-8')
+			with self.assertRaises(SystemExit) as err:
+				prompt_js.read(broken)
+			self.assertIn(broken.name, str(err.exception))
+
+	def test_supports_keeps_music_prompt_packs_model_specific(self):
+		stable = json.loads(STABLE_WF.read_text(encoding='utf-8'))
+		music_item = dict(media='audio', adapter='yue2', situation='music', type='blues')
+		cue_item = dict(media='audio', adapter='stable-audio', situation='sound', type='launch')
+		self.assertFalse(core.music.supports(stable, music_item))
+		self.assertTrue(core.music.supports(stable, cue_item))
+
+	@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+	def test_seed_matches_across_music_models(self):
+		import prompt_js
+		pack = """module.exports = {list: [{genre_id:'blues', sample_id:'main',
+			stable:{text:'Stable prompt', seconds:30, steps:8},
+			yue2:{style:'YuE prompt', lyrics:''}}]};"""
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'pack.js'
+			path.write_text(pack, encoding='utf-8')
+			items = core.music.read_pack(prompt_js.read(path))
+			args = settings(seed=4100, variants=2, out=tmp)
+			stable_jobs = core.make_jobs(items, args, ['audio_stable_audio_3_medium_api'])
+			yue_jobs = core.make_jobs(items, args, ['audio_yue2_text2music_api'])
+		self.assertEqual([job['seed'] for job in stable_jobs], [4100, 4101])
+		self.assertEqual([job['seed'] for job in yue_jobs], [4100, 4101])
+		self.assertNotEqual([job['target'] for job in stable_jobs], [job['target'] for job in yue_jobs])
+		stable_graph = core.build(STABLE_WF, stable_jobs[0], args)
+		metadata = core.music.provenance(stable_graph, stable_jobs[0])
+		self.assertEqual(metadata['genre_id'], 'blues')
+		self.assertNotIn('cue', metadata)
+
 	def test_music_bindings_and_model_isolation(self):
 		with tempfile.TemporaryDirectory() as directory:
 			pack = Path(directory) / 'samples.json'
@@ -498,6 +573,28 @@ class GeneratorTests(unittest.TestCase):
 			new, = core.make_jobs(selected, changed, [STABLE_WF.stem])
 			self.assertNotEqual(job['target'], new['target'])
 			self.assertEqual(core.music.provenance(graph, job)['cue'], 'launch')
+
+	def test_gallery_combines_model_specific_music_prompts(self):
+		pack = {'list': [{'genre_id': 'blues', 'sample_id': 'main',
+			'stable': {'text': 'Stable narrative', 'seconds': 30, 'steps': 8},
+			'yue2': {'style': 'YuE tags', 'lyrics': ''}}]}
+		with tempfile.TemporaryDirectory() as directory:
+			path = Path(directory) / 'prompts.json'
+			path.write_text(json.dumps(pack), encoding='utf-8')
+			card, = launch.parse_prompts(path)
+		self.assertEqual(card['adapter'], 'music-pack')
+		self.assertEqual(card['selected_adapter'], 'stable-audio')
+		self.assertEqual(launch.caption_for(card, STABLE_WF.stem), 'Stable narrative')
+		self.assertEqual(launch.caption_for(card, AUDIO_WF.stem), 'YuE tags')
+		self.assertTrue(launch.compatible(json.loads(STABLE_WF.read_text()), card))
+		self.assertFalse(launch.compatible(json.loads(AUDIO_WF.read_text()), card))
+		card['selected_adapter'] = 'yue2'
+		self.assertFalse(launch.compatible(json.loads(STABLE_WF.read_text()), card))
+		self.assertTrue(launch.compatible(json.loads(AUDIO_WF.read_text()), card))
+		graph = launch.patch_workflow(json.loads(AUDIO_WF.read_text()), card, 4100,
+			settings(no_slg=True), AUDIO_WF.stem)
+		self.assertEqual((graph['33:36']['inputs']['value'], graph['33:37']['inputs']['value']),
+			('YuE tags', ''))
 
 	def test_gallery_routes_gravity_cue_with_yue2_checked(self):
 		with tempfile.TemporaryDirectory() as directory:

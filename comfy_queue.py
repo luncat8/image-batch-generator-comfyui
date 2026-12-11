@@ -34,6 +34,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import music
+import prompt_js
 
 HERE = Path(__file__).resolve().parent
 # Manifest targets are stored relative to the generator root (HERE) so a
@@ -202,7 +203,10 @@ def read_prompts(path):
 	the next variant, so one row can carry several finished-image prompts; the
 	generator writes each as its own file (`<stem>.jpg`, `<stem>-2.jpg`, ...).
 	"""
-	if Path(path).suffix.lower() == '.json':
+	suffix = Path(path).suffix.lower()
+	if suffix == '.js':
+		return music.read_pack(prompt_js.read(path))
+	if suffix == '.json':
 		return music.read_pack(path)
 	items = []
 	pattern = re.compile(r'^###\s+\d+\s*·\s*([^·]+)\s*·\s*(.+?)\s*→\s*`([^`]+)`\s*$')
@@ -734,11 +738,12 @@ def make_jobs(items, args, workflows, auto_default=None):
 				offset = len(jobs) - first_job if audio else len(jobs)
 				job['seed'] = None if args.seed is None else args.seed + offset
 				if audio:
-					if stable:
-						if args.variants > 100:
-							raise SystemExit('Stable Audio cue packs support at most 100 takes per prompt')
-						base = music.stable_bindings(graph)[2]['seed'] if args.seed is None else args.seed
-						job['seed'] = base + job['pack_index'] * 100 + variant
+					if stable and args.variants > 100:
+						raise SystemExit('Stable Audio packs support at most 100 takes per prompt')
+					if args.seed is not None:
+						job['seed'] = args.seed + job.get('pack_index', 0) * 100 + variant
+					elif stable:
+						job['seed'] = music.stable_bindings(graph)[2]['seed'] + job.get('pack_index', 0) * 100 + variant
 					patched = patch_graph(graph, job, args)
 					metadata = music.provenance(patched, job)
 					model = music.model_dir(metadata['checkpoint'])
@@ -938,7 +943,7 @@ def main(argv=None):
 	parser.add_argument('--project', default=None,
 		help='project configuration JSON (default: gravity, else the first '
 			'project found in projects/)')
-	parser.add_argument('--prompts', action='append', help='Markdown caption or JSON audio pack (repeatable)')
+	parser.add_argument('--prompts', action='append', help='Markdown, JSON, or CommonJS JavaScript prompt pack (repeatable; .js needs Node)')
 	parser.add_argument('--workflow-dir', help='directory of API workflow JSON templates')
 	parser.add_argument('--prefix', default=None, help='ComfyUI output prefix')
 	parser.add_argument('--server', default=DEFAULT_SERVER,

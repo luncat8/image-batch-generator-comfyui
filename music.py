@@ -11,15 +11,36 @@ SLUG = re.compile(r'[a-z0-9]+(?:[-_][a-z0-9]+)*')
 
 
 def read_pack(path):
-	def invalid(message):
-		raise SystemExit(f'{path}: {message}')
+	label = '<prompt pack>' if isinstance(path, (dict, list)) else str(path)
 
-	try:
-		pack = json.loads(Path(path).read_text(encoding='utf-8'))
-	except (OSError, ValueError) as err:
-		invalid(str(err))
+	def invalid(message):
+		raise SystemExit(f'{label}: {message}')
+
+	if isinstance(path, (dict, list)):
+		pack = path
+	else:
+		try:
+			pack = json.loads(Path(path).read_text(encoding='utf-8'))
+		except (OSError, ValueError) as err:
+			invalid(str(err))
 	if isinstance(pack, dict) and set(pack) == set(GRAVITY_CUES):
 		return read_cues(pack, invalid)
+	if isinstance(pack, dict) and 'list' in pack:
+		rows = pack['list']
+		if not isinstance(rows, list) or not rows:
+			invalid('prompt file returned no list')
+		return rows_from_entries(rows, invalid)
+	if isinstance(pack, list):
+		if not pack:
+			invalid('expected a non-empty prompt array')
+		if not all(isinstance(row, dict) for row in pack):
+			invalid('prompt array entries must be objects')
+			return []
+		stable = any('text' in row or 'seconds' in row for row in pack)
+		return rows_from_entries([
+			{'genre_id': row.get('genre_id'), 'sample_id': row.get('sample_id', 'main'),
+				('stable' if stable else 'yue2'): row} for row in pack], invalid,
+			default_adapter='stable-audio' if stable else 'yue2')
 	rows = pack.get('samples') if isinstance(pack, dict) else None
 	if not isinstance(rows, list) or not rows:
 		invalid('expected a non-empty samples array')
@@ -39,7 +60,54 @@ def read_pack(path):
 			invalid(f'sample {i}: style must be non-blank and lyrics must be text')
 		items.append(dict(media='audio', adapter='yue2', type=genre, situation='music', genre_id=genre,
 			sample_id=sample, target=f'{genre}/{sample}.opus', style=style,
-			text=style, texts=[style], lyrics=lyrics))
+			text=style, texts=[style], lyrics=lyrics, pack_index=i - 1))
+	return items
+
+
+def rows_from_entries(rows, invalid, default_adapter=None):
+	"""Normalize Music Tree's composed rows or model-specific exports."""
+	items, seen = [], set()
+	for index, row in enumerate(rows):
+		if not isinstance(row, dict):
+			invalid(f'prompt {index + 1}: expected an object')
+		genre, sample = row.get('genre_id'), row.get('sample_id', 'main')
+		if not all(isinstance(v, str) and SLUG.fullmatch(v) for v in (genre, sample)):
+			invalid(f'{genre}/{sample}: genre_id and sample_id must be lowercase slugs')
+		blocks = ((('stable', 'stable-audio'), ('yue2', 'yue2'))
+			if default_adapter is None else
+			(('stable', 'stable-audio'),) if default_adapter == 'stable-audio' else
+			(('yue2', 'yue2'),))
+		for block_name, adapter_name in blocks:
+			block = row.get(block_name)
+			if block is None:
+				continue
+			if not isinstance(block, dict):
+				invalid(f'{genre}/{sample}: {block_name} prompt must be an object')
+			key = (genre, sample, adapter_name)
+			if key in seen:
+				invalid(f'duplicate {adapter_name} prompt {genre}/{sample}')
+			seen.add(key)
+			common = dict(media='audio', adapter=adapter_name, type=genre,
+				situation='music', genre_id=genre, sample_id=sample,
+				pack_index=index)
+			if adapter_name == 'stable-audio':
+				text, seconds, steps = block.get('text'), block.get('seconds'), block.get('steps', 8)
+				if not isinstance(text, str) or not text.strip():
+					invalid(f'{genre}/{sample}: stable text must be non-blank')
+				if type(seconds) not in (int, float) or not 0 < seconds <= 380:
+					invalid(f'{genre}/{sample}: stable seconds must be 0 < s <= 380')
+				if type(steps) is not int or steps < 1:
+					invalid(f'{genre}/{sample}: stable steps must be a positive integer')
+				items.append(dict(common, target=f'{genre}/{sample}.flac', text=text,
+					texts=[text], style='', lyrics='', seconds=seconds, steps=steps))
+			else:
+				style, lyrics = block.get('style'), block.get('lyrics', '')
+				if not isinstance(style, str) or not style.strip() or not isinstance(lyrics, str):
+					invalid(f'{genre}/{sample}: style must be non-blank and lyrics must be text')
+				items.append(dict(common, target=f'{genre}/{sample}.opus', style=style,
+					text=style, texts=[style], lyrics=lyrics))
+	if not items:
+		invalid('no prompts for either model')
 	return items
 
 
@@ -83,10 +151,15 @@ def adapter(graph):
 
 def supports(graph, item):
 	model = adapter(graph)
-	# Gravity's text-only cues can double as YuE2 style prompts. The reverse
-	# direction would discard lyrics and has no Stable Audio duration/steps.
-	return model is not None and (model == item['adapter'] or
-		(model == 'yue2' and item['adapter'] == 'stable-audio'))
+	if model is None:
+		return False
+	# Music Tree has curated, intentionally different prompts per model. Gravity's
+	# text-only cues remain reusable as YuE2 style prompts.
+	if item.get('model_prompts'):
+		return model in item['model_prompts'] and model == item.get('selected_adapter', model)
+	if item.get('situation') == 'music':
+		return model == item.get('adapter')
+	return model == item.get('adapter') or (model == 'yue2' and item.get('adapter') == 'stable-audio')
 
 
 def stable_bindings(graph):
@@ -145,7 +218,8 @@ def bindings(graph):
 def provenance(graph, job):
 	if adapter(graph) == 'stable-audio':
 		positive, latent, sampler, loader, encoder = stable_bindings(graph)
-		return dict(cue=job['cue'], sample_id=job['sample_id'], take=job['variant'] + 1,
+		group = {'cue': job['cue']} if job.get('cue') else {'genre_id': job['genre_id']}
+		return dict(group, sample_id=job['sample_id'], take=job['variant'] + 1,
 			checkpoint=loader['ckpt_name'], encoder=encoder['clip_name'], text=positive['text'],
 			seconds=latent['seconds'], **{key: sampler[key] for key in
 				('seed', 'steps', 'cfg', 'sampler_name', 'scheduler')})

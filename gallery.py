@@ -284,6 +284,19 @@ class PromptCard(tk.Frame):
 		self.set_wrap()
 		self.caption_lbl.bind("<Double-Button-1>", lambda _e: app.edit_prompt(key))
 		Tooltip(self.caption_lbl, "double-click to edit this prompt")
+		self.model_var = None
+		if len(job.get("model_prompts", {})) > 1:
+			row = tk.Frame(self, bg=bg)
+			row.pack(anchor="w", pady=(3, 0))
+			tk.Label(row, text="Model prompt", background=bg, foreground=FAINT,
+				font=F(8)).pack(side="left", padx=(0, 6))
+			labels = {"stable-audio": "Stable Audio 3", "yue2": "YuE2"}
+			choices = {labels.get(adapter, adapter): adapter for adapter in job["model_prompts"]}
+			selected = labels.get(job.get("selected_adapter"), job.get("selected_adapter"))
+			self.model_var = tk.StringVar(value=selected)
+			self.model_menu = ttk.OptionMenu(row, self.model_var, selected, *choices,
+				command=lambda label: self._select_model(choices[label]))
+			self.model_menu.pack(side="left")
 
 		# ---- meta line
 		self.meta_lbl = tk.Label(self, text=self.meta_text(), bg=bg, fg=FAINT, font=F(8))
@@ -323,6 +336,14 @@ class PromptCard(tk.Frame):
 	def _toggle(self):
 		self.app.toggle_job(self.key, self.enable_var.get())
 
+	def _select_model(self, adapter):
+		self.job['selected_adapter'] = adapter
+		self.job.update(self.job['model_prompts'][adapter])
+		self.job['caption'] = self.job['model_prompts'][adapter]['text']
+		self.caption_lbl.configure(text=self.caption_text())
+		self.meta_lbl.configure(text=self.meta_text())
+		self.set_wrap()
+
 	def _queue(self):
 		self.app.enqueue_variations(self.key)
 
@@ -357,7 +378,8 @@ class PromptCard(tk.Frame):
 	def meta_text(self):
 		job = self.job
 		if job.get("media") == "audio":
-			return f"Audio · {job['adapter']} · {job['sample_id']}"
+			adapter = job.get("selected_adapter", job['adapter'])
+			return f"Audio · {adapter} · {job['sample_id']}"
 		return f"{job['aspect_ratio']}  ·  {job['megapixels']} MP  ·  target {job['filename']}"
 
 	def refresh_content(self):
@@ -1244,8 +1266,13 @@ class App(tk.Tk):
 		self.stem_owner = {self.jobs[key]["slug"].replace(" ", "_"): key
 						   for key in self.job_order}
 
-		self.audio_owner = {(job["adapter"], job["type"], job["sample_id"]): key
-			for key, job in self.jobs.items() if job.get("media") == "audio"}
+		self.audio_owner = {}
+		for key, job in self.jobs.items():
+			if job.get("media") != "audio":
+				continue
+			adapters = job.get("model_prompts", {}) or {job["adapter"]: {}}
+			for adapter in adapters:
+				self.audio_owner[(adapter, job["type"], job["sample_id"])] = key
 		self.item_owner = {job["item_id"]: key for key, job in self.jobs.items() if job.get("item_id")}
 
 	# ================================================================ UI
@@ -1747,8 +1774,11 @@ class App(tk.Tk):
 				key = self.item_owner.get(rel.parts[1])
 			if key is None and Path(name).suffix.lower() in AUDIO_EXTS:
 				meta = self.audio_metadata(self.out_dir / name)
-				# Sidecar group identifies the source pack, not the rendering model.
-				source_adapter, group = ("stable-audio", meta.get("cue")) if "cue" in meta else ("yue2", meta.get("genre_id"))
+				# Sidecars carry an explicit genre for music packs; workflow identifies
+				# the model while cue-only legacy files remain Stable Audio.
+				source_adapter = ("stable-audio" if "cue" in meta else
+					launch.workflow_adapter(meta.get("workflow", "")) or "yue2")
+				group = meta.get("cue") or meta.get("genre_id")
 				sample = meta.get("sample_id")
 				if isinstance(group, str) and isinstance(sample, str):
 					key = self.audio_owner.get((source_adapter, group, sample))
