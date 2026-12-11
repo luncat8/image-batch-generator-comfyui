@@ -104,7 +104,22 @@ new IDs. Legacy packs without IDs work as before.
   `items/<id>/<workflow>/take-N.<ext>`, so model outputs do not overwrite one
   another. Untagged legacy filename rules are unchanged.
 
-## Adding files and previewing audio in the gallery
+## Editing prompts in the gallery
+
+The prompt list toolbar can append a prompt to the first Markdown pack in the
+project, or create one from a model template. Templates are kept separately in
+`prompt_templates.json`, keyed by workflow stem; the bundled
+`ideogram_4.6` starter is JSON-shaped and is written as a `*For:*` block. If
+several checked workflows have templates, the first matching workflow in the
+workflow list is used. Add a template by adding its stem and prompt text to the
+JSON file.
+
+Each card's **Edit prompt** opens an editor for its fallback or model-specific
+block. The up/down buttons reorder complete entries within their prompt file
+and update the Markdown numbering. **check all prompts** and **uncheck all**
+change the individual prompt-card checkboxes; the existing prompt-file controls
+in the sidebar remain separate. All changes are written to the Markdown pack
+and checkbox state is saved in `state.toml`.
 
 Use **Prompt files → Add prompt files…** to attach Markdown or an audio JSON
 pack to the current project. The gallery saves a link in the project JSON; it

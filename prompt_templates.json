@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "templates": {
+    "ideogram_4.6": {
+      "label": "Ideogram 4.6 · structured JSON",
+      "text": "{\n  \"subject\": \"Describe the main subject and its defining features\",\n  \"action\": \"Describe what is happening\",\n  \"setting\": \"Describe the location and background\",\n  \"composition\": \"Specify framing, viewpoint, and placement\",\n  \"lighting\": \"Specify light source, direction, and quality\",\n  \"style\": \"Specify the visual medium and aesthetic\",\n  \"color_palette\": \"Specify the dominant colors\",\n  \"details\": \"Add important materials, textures, and small details\",\n  \"text\": \"Exact visible lettering, if any; otherwise none\",\n  \"negative_prompt\": \"Unwanted elements to avoid\"\n}"
+    }
+  }
+}

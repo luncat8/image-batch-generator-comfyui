@@ -358,6 +358,36 @@ class GeneratorTests(unittest.TestCase):
 			moved.write_text(f'### 1 · art · Moon → `art/moon.jpg`\n*For: {moss}*\n> Only Moss\n', encoding='utf-8')
 			self.assertEqual(core.texts_for(core.read_prompts(moved)[0], krea), [])
 
+	def test_prompt_templates_append_edit_and_reorder(self):
+		templates = launch.prompt_templates()
+		self.assertIn('ideogram_4.6', templates)
+		self.assertEqual(json.loads(templates['ideogram_4.6'])['subject'],
+			'Describe the main subject and its defining features')
+		with tempfile.TemporaryDirectory() as directory:
+			pack = Path(directory) / 'prompts.md'
+			pack.write_text('# Prompt pack\n\n'
+				'### 1 · art · Moon → `moon.png`\n*Style: ink wash.*\n> A small moon.\n\n'
+				'### 2 · art · Star → `star.png`\n> A bright star.\n')
+			launch.replace_prompt_text(pack, 'moon.png', '{\\n  "scene": "A blue moon"\\n}')
+			self.assertIn('"scene": "A blue moon"', launch.parse_prompts(pack)[0]['caption'])
+			self.assertIn('*Style: ink wash.*', pack.read_text())
+			self.assertTrue(launch.reorder_prompt(pack, 'star.png', -1))
+			self.assertEqual([item['target'] for item in launch.parse_prompts(pack)],
+				['star.png', 'moon.png'])
+			created = launch.append_prompt(pack, 'art', 'Structured prompt', 'structured.png',
+				templates['ideogram_4.6'], workflow='ideogram_4.6')
+			self.assertEqual(created['workflow_prompts']['ideogram_4.6'], templates['ideogram_4.6'])
+			launch.replace_prompt_text(pack, 'structured.png', '{\\n  "subject": "A red planet"\\n}',
+				workflow='ideogram_4.6')
+			self.assertIn('A red planet', launch.parse_prompts(pack)[-1]['workflow_prompts']['ideogram_4.6'])
+			self.assertEqual([item['target'] for item in launch.parse_prompts(pack)],
+				['star.png', 'moon.png', 'structured.png'])
+			self.assertFalse(launch.reorder_prompt(pack, 'star.png', -1))
+			empty = Path(directory) / 'empty.md'
+			empty.write_text('# Empty pack\\n')
+			self.assertEqual(launch.append_prompt(empty, 'art', 'First', 'first.png', 'A first prompt')['target'],
+				'first.png')
+
 	def test_attach_files_updates_project_and_rejects_duplicate_item_id(self):
 		with tempfile.TemporaryDirectory() as directory:
 			root = Path(directory)

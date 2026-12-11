@@ -20,6 +20,7 @@ is a fixed 20 px instead of a fraction of the window.
 import json
 import math
 import os
+import re
 import queue
 import random
 import shutil
@@ -30,7 +31,7 @@ import time
 import tkinter.font as tkfont
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, filedialog
+from tkinter import messagebox, filedialog, ttk
 from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
@@ -307,6 +308,14 @@ class PromptCard(tk.Frame):
 				"finished images drop into this card automatically")
 		app.mkbtn(foot, "Copy caption", lambda: app.copy_caption(key)).pack(
 			side="left", padx=(6, 0))
+		app.mkbtn(foot, "Edit prompt", lambda: app.edit_prompt(key)).pack(
+			side="left", padx=(6, 0))
+		up_btn = app.mkbtn(foot, "↑", lambda: app.move_prompt(key, -1), width=3)
+		up_btn.pack(side="left", padx=(6, 0))
+		Tooltip(up_btn, "move this prompt up in its file")
+		down_btn = app.mkbtn(foot, "↓", lambda: app.move_prompt(key, 1), width=3)
+		down_btn.pack(side="left", padx=(3, 0))
+		Tooltip(down_btn, "move this prompt down in its file")
 		app.mkbtn(foot, "Copy path", self._copy_path).pack(side="right", padx=(6, 0))
 		self._paint_enable()
 
@@ -1097,6 +1106,12 @@ class App(tk.Tk):
 		# ---------------------------------------------------------- photos
 		right = tk.Frame(self, bg=BG)
 		right.pack(side="left", fill="both", expand=True)
+		self.prompt_actions = tk.Frame(right, bg=PANEL, padx=8, pady=5)
+		self.prompt_actions.pack(fill="x")
+		self.mkbtn(self.prompt_actions, "+ prompt", self.add_prompt).pack(side="left")
+		self.mkbtn(self.prompt_actions, "+ from template", self.add_prompt_from_template).pack(side="left", padx=(5, 0))
+		self.mkbtn(self.prompt_actions, "check all prompts", lambda: self.set_all_jobs(True)).pack(side="left", padx=(14, 0))
+		self.mkbtn(self.prompt_actions, "uncheck all", lambda: self.set_all_jobs(False)).pack(side="left", padx=(5, 0))
 		self.list_area = ScrollArea(right, BG, on_width=self._on_list_width)
 		self.list_area.pack(fill="both", expand=True)
 		self._bind_wheel()
@@ -1817,6 +1832,184 @@ class App(tk.Tk):
 		self.status(f"caption of '{job['slug']}' copied to clipboard")
 
 	# ============================================================= batch run
+
+	def set_all_jobs(self, value):
+		"""Set every prompt card's own checkbox in one state.toml write."""
+		value = bool(value)
+		jobs = self.st.setdefault('jobs', {})
+		changed = sum(jobs.get(key, True) != value for key in self.job_order)
+		for key in self.job_order:
+			jobs[key] = value
+		self.save_state_now()
+		for key, card in self.cards.items():
+			card.enable_var.set(value)
+			card.enabled = value and self.md_enabled(self.job_md[key])
+			card._paint_enable()
+			card.paint_bg(self.card_bg(card))
+		self.update_sidebar_stats()
+		self.status(f'{"checked" if value else "unchecked"} {len(self.job_order)} prompt(s)' +
+			('' if changed else ' (already set)'))
+
+	def _prompt_target_default(self, title):
+		stem = re.sub(r'[^A-Za-z0-9_-]+', '-', title.strip()).strip('-').lower() or 'new-prompt'
+		used = {Path(job['filename']).name for job in self.jobs.values()}
+		candidate, suffix = f'{stem}.png', 2
+		while candidate in used:
+			candidate, suffix = f'{stem}-{suffix}.png', suffix + 1
+		return candidate
+
+	def _editable_prompt_file(self):
+		return next((path for path in self.md_paths if path.suffix.lower() == '.md'), None)
+
+	def add_prompt(self):
+		file_path = self._editable_prompt_file()
+		if file_path is None:
+			messagebox.showerror('No Markdown prompt file',
+				'Add a Markdown prompt file to this project first.', parent=self)
+			return
+		self._show_prompt_editor(mode='add', file_path=file_path)
+
+	def add_prompt_from_template(self):
+		file_path = self._editable_prompt_file()
+		if file_path is None:
+			messagebox.showerror('No Markdown prompt file',
+				'Add a Markdown prompt file to this project first.', parent=self)
+			return
+		try:
+			templates = launch.prompt_templates()
+		except SystemExit as error:
+			messagebox.showerror('Prompt templates', str(error), parent=self)
+			return
+		selected = [path.stem for path in self.wf_paths if self.wf_enabled(path.name)]
+		choice = next((stem for stem in selected if stem in templates), None)
+		if choice is None:
+			available = ', '.join(templates) or 'none'
+			messagebox.showinfo('No matching template',
+				'Check a workflow with a prompt template first. Available templates: ' + available,
+				parent=self)
+			return
+		title = f'New {choice} prompt'
+		self._show_prompt_editor(mode='add', workflow=choice, text=templates[choice],
+			title=title, file_path=file_path)
+
+	def edit_prompt(self, key):
+		job = self.jobs.get(key)
+		if job is None:
+			return
+		if Path(self.job_md[key]).suffix.lower() != '.md':
+			messagebox.showinfo('Cannot edit this prompt',
+				'In-place editing is available for Markdown prompt packs.', parent=self)
+			return
+		fallback = bool(job.get('fallback_texts', job.get('texts')))
+		scope_options = (['Fallback'] if fallback else []) + list(job.get('workflow_prompts', {}))
+		if not scope_options:
+			messagebox.showerror('Cannot edit prompt', 'No editable prompt text was found.', parent=self)
+			return
+		default_scope = 'Fallback' if fallback else scope_options[0]
+		self._show_prompt_editor(mode='edit', key=key, scope_options=scope_options,
+			initial_scope=default_scope)
+
+	def _show_prompt_editor(self, mode, key=None, workflow=None, text='', title='', scope_options=None,
+			initial_scope=None, file_path=None):
+		"""A small modal editor writes directly back to the selected Markdown pack."""
+		win = tk.Toplevel(self)
+		win.title('Add prompt' if mode == 'add' else 'Edit prompt')
+		win.configure(bg=PANEL)
+		win.transient(self)
+		win.geometry('760x620')
+		win.minsize(520, 400)
+		pad = tk.Frame(win, bg=PANEL, padx=14, pady=12)
+		pad.pack(fill='both', expand=True)
+		F = self.F
+		if mode == 'add':
+			file_path = file_path or self._editable_prompt_file()
+			category_var = tk.StringVar(value='art')
+			title_var = tk.StringVar(value=title or 'New prompt')
+			target_var = tk.StringVar(value=self._prompt_target_default(title_var.get()))
+			for row, (label, var) in enumerate((('Category', category_var), ('Title', title_var), ('Target file', target_var))):
+				tk.Label(pad, text=label, background=PANEL, foreground=FG, font=F(9, True)).grid(
+					row=row, column=0, sticky='w', pady=4)
+				entry = tk.Entry(pad, textvariable=var, bg=BTN, fg=FG, insertbackground=FG,
+					relief='flat', highlightthickness=1, highlightbackground=EDGE)
+				entry.grid(row=row, column=1, sticky='ew', padx=(10, 0), pady=4, ipady=4)
+			row = 3
+			if workflow:
+				tk.Label(pad, text=f'Template for {workflow}', background=PANEL,
+					foreground=FAINT, font=F(9)).grid(row=row, column=0, columnspan=2, sticky='w', pady=(4, 8))
+				row += 1
+			scope_var = None
+		else:
+			category_var = title_var = target_var = None
+			file_path = self.job_md[key]
+			job = self.jobs[key]
+			scope_var = tk.StringVar(value=initial_scope or 'Fallback')
+			ttk.Label(pad, text='Prompt block', background=PANEL, foreground=FG,
+				font=F(9, True)).grid(row=0, column=0, sticky='w', pady=4)
+			tk.OptionMenu(pad, scope_var, scope_var.get(), *(scope_options or [])).grid(
+				row=0, column=1, sticky='w', padx=(10, 0), pady=4)
+			if not text:
+				text = (job['caption'] if scope_var.get() == 'Fallback'
+					else job.get('workflow_prompts', {}).get(scope_var.get(), ''))
+			row = 1
+		tk.Label(pad, text='Prompt text', background=PANEL, foreground=FG,
+			font=F(9, True)).grid(row=row, column=0, columnspan=2, sticky='w', pady=(6, 4))
+		editor = tk.Frame(pad, bg=BG)
+		editor.grid(row=row + 1, column=0, columnspan=2, sticky='nsew')
+		text_box = tk.Text(editor, wrap='word', bg=BG, fg=FG, insertbackground=FG,
+			font=F(10), relief='flat', undo=True, padx=8, pady=8)
+		scrollbar = tk.Scrollbar(editor, command=text_box.yview, bg=BTN)
+		text_box.configure(yscrollcommand=scrollbar.set)
+		text_box.pack(side='left', fill='both', expand=True)
+		scrollbar.pack(side='right', fill='y')
+		text_box.insert('1.0', text)
+		bar = tk.Frame(pad, bg=PANEL)
+		bar.grid(row=row + 2, column=0, columnspan=2, sticky='ew', pady=(10, 0))
+		pad.grid_columnconfigure(1, weight=1)
+		pad.grid_rowconfigure(row + 1, weight=1)
+
+		def save():
+			value = text_box.get('1.0', 'end-1c').strip()
+			try:
+				if mode == 'add':
+					launch.append_prompt(file_path, category_var.get(), title_var.get(),
+						target_var.get(), value, workflow=workflow)
+				else:
+					job = self.jobs[key]
+					scope = scope_var.get()
+					launch.replace_prompt_text(file_path, job['target'], value,
+						workflow=None if scope == 'Fallback' else scope)
+			except (SystemExit, OSError, ValueError) as error:
+				messagebox.showerror('Could not save prompt', str(error), parent=win)
+				return
+			win.destroy()
+			self.reload_prompt_files()
+			self.status(('added prompt to ' if mode == 'add' else 'updated prompt in ') + file_path.name)
+
+		self.mkbtn(bar, 'Cancel', win.destroy).pack(side='right')
+		self.mkbtn(bar, 'Save prompt', save, primary=True).pack(side='right', padx=(0, 8))
+		win.bind('<Escape>', lambda _event: win.destroy())
+		win.bind('<Control-Return>', lambda _event: save())
+		win.grab_set()
+		text_box.focus_set()
+
+	def move_prompt(self, key, delta):
+		job = self.jobs.get(key)
+		if job is None:
+			return
+		path = next((p for p in self.md_paths if p.name == self.job_md[key]), None)
+		if path is None:
+			return
+		try:
+			moved = launch.reorder_prompt(path, job['target'], delta)
+		except (SystemExit, OSError, ValueError) as error:
+			messagebox.showerror('Could not reorder prompt', str(error), parent=self)
+			return
+		if moved:
+			self.reload_prompt_files()
+			self.status(f'moved {job["target"]} {"up" if delta < 0 else "down"} in {path.name}')
+		else:
+			self.status('prompt is already at the ' + ('top' if delta < 0 else 'bottom') + ' of this file')
+
 	def run_batch(self, force=False):
 		if self.batch_proc and self.batch_proc.poll() is None:
 			messagebox.showinfo("batch running",

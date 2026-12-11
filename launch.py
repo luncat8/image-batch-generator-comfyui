@@ -16,6 +16,7 @@ sys.dont_write_bytecode = True
 import comfy_queue as core
 
 HERE = Path(__file__).resolve().parent
+PROMPT_TEMPLATES_FILE = HERE / 'prompt_templates.json'
 
 
 def _default_project():
@@ -255,6 +256,157 @@ def attach_prompt_files(paths):
 	use_project(PROJECT_PATH)
 	return len(added)
 
+
+
+def prompt_templates(path=None):
+	"""Read reusable model-specific prompt starters, separate from project packs."""
+	path = Path(path or PROMPT_TEMPLATES_FILE)
+	try:
+		data = json.loads(path.read_text(encoding='utf-8'))
+	except FileNotFoundError:
+		return {}
+	except (OSError, ValueError) as error:
+		raise SystemExit(f'cannot read prompt templates {path}: {error}')
+	rows = data.get('templates', data) if isinstance(data, dict) else {}
+	if not isinstance(rows, dict):
+		raise SystemExit(f'{path}: templates must be an object keyed by workflow stem')
+	return {str(stem): (entry.get('text', '') if isinstance(entry, dict) else str(entry))
+		for stem, entry in rows.items() if (entry.get('text') if isinstance(entry, dict) else entry)}
+
+
+def _quoted(text):
+	return '\n'.join('> ' + line if line else '>' for line in text.rstrip().splitlines())
+
+
+def append_prompt(path, category, title, target, text, workflow=None):
+	"""Append one valid Markdown prompt card and return its parsed job key."""
+	path = Path(path)
+	category, title, target, text = (str(value).strip() for value in (category, title, target, text))
+	if not all((category, title, target, text)):
+		raise SystemExit('category, title, target, and prompt text are required')
+	if workflow and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', workflow):
+		raise SystemExit(f'invalid workflow stem {workflow!r}')
+	if any(token in value for value in (category, title) for token in ('\n', '\r', '·', '→', '`')):
+		raise SystemExit('category and title cannot contain Markdown heading delimiters')
+	name = Path(target)
+	if name.is_absolute() or '..' in name.parts or not name.suffix:
+		raise SystemExit('target must be a relative filename with an extension')
+	old = path.read_text(encoding='utf-8') if path.exists() else ''
+	items = core.read_prompts(path) if any(
+		_PROMPT_HEADING.match(line) for line in old.splitlines()) else []
+	if any(item['target'] == target for item in items):
+		raise SystemExit(f'a prompt already uses target {target!r}')
+	lines = [f'### {len(items) + 1} · {category} · {title} → `{target}`']
+	if workflow:
+		lines.append(f'*For: {workflow}*')
+	lines.extend((_quoted(text), ''))
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(old.rstrip() + ('\n\n' if old.strip() else '') + '\n'.join(lines), encoding='utf-8')
+	try:
+		return parse_prompts(path)[-1]
+	except BaseException:
+		path.write_text(old, encoding='utf-8')
+		raise
+
+
+_PROMPT_HEADING = re.compile(r'^###\s+(\d+)\s*·\s*([^·]+)\s*·\s*(.+?)\s*→\s*`([^`]+)`\s*$')
+
+
+def _prompt_spans(lines):
+	starts = [i for i, line in enumerate(lines) if _PROMPT_HEADING.match(line.rstrip('\r\n'))]
+	return [(start, starts[n + 1] if n + 1 < len(starts) else len(lines))
+		for n, start in enumerate(starts)]
+
+
+def replace_prompt_text(path, target, text, workflow=None):
+	"""Replace the quoted text for a card (fallback or one named model block)."""
+	path = Path(path)
+	original = path.read_text(encoding='utf-8')
+	lines = original.splitlines(keepends=True)
+	matches = []
+	for start, end in _prompt_spans(lines):
+		match = _PROMPT_HEADING.match(lines[start].rstrip('\r\n'))
+		if match and match.group(4) == target:
+			matches.append((start, end))
+	if len(matches) != 1:
+		raise SystemExit(f'expected one prompt with target {target!r}, found {len(matches)}')
+	start, end = matches[0]
+	body = lines[start + 1:end]
+	active = None
+	regions = []
+	region_start = None
+	region_scope = None
+	for i, raw in enumerate(body):
+		line = raw.strip()
+		if line.startswith('*For:'):
+			if region_start is not None:
+				regions.append((region_start, i, region_scope))
+				region_start = None
+			active = {name.strip() for name in line[5:].rstrip('*').split(',')}
+			continue
+		if line.startswith('*Style:') or line.startswith('*Aspect:') or line.startswith('*ID:'):
+			if region_start is not None:
+				regions.append((region_start, i, region_scope))
+				region_start = None
+			continue
+		if line.startswith('>'):
+			if region_start is None:
+				region_start, region_scope = i, active
+		elif region_start is not None:
+			regions.append((region_start, i, region_scope))
+			region_start = None
+	if region_start is not None:
+		regions.append((region_start, len(body), region_scope))
+	scope = workflow
+	region = next((row for row in regions if
+		(row[2] is None if scope is None else row[2] is not None and scope in row[2])), None)
+	quoted = _quoted(text).splitlines()
+	if region:
+		a, b, _ = region
+		ending = '\n' if body[b-1].endswith('\n') else ''
+		body[a:b] = [line + ending for line in quoted]
+	elif workflow:
+		marker = next((i for i, line in enumerate(body)
+			if line.strip().startswith('*For:') and workflow in {
+				name.strip() for name in line.strip()[5:].rstrip('*').split(',')}), None)
+		if marker is None:
+			body.extend([f'*For: {workflow}*\n'] + [line + '\n' for line in quoted])
+		else:
+			body[marker + 1:marker + 1] = [line + '\n' for line in quoted]
+	else:
+		raise SystemExit('this prompt has no fallback text to edit')
+	lines[start + 1:end] = body
+	path.write_text(''.join(lines), encoding='utf-8')
+	# Ensure the edited file remains parseable before reporting success.
+	try:
+		parse_prompts(path)
+	except BaseException:
+		path.write_text(original, encoding='utf-8')
+		raise
+
+
+def reorder_prompt(path, target, delta):
+	"""Move one whole prompt entry up/down within its Markdown file."""
+	path = Path(path)
+	lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
+	spans = _prompt_spans(lines)
+	entries = []
+	for start, end in spans:
+		match = _PROMPT_HEADING.match(lines[start].rstrip('\r\n'))
+		entries.append((match.group(4), start, end))
+	index = next((i for i, row in enumerate(entries) if row[0] == target), None)
+	if index is None:
+		raise SystemExit(f'prompt target {target!r} not found')
+	other = index + (-1 if delta < 0 else 1)
+	if other < 0 or other >= len(entries):
+		return False
+	prefix = lines[:spans[0][0]] if spans else lines
+	blocks = [lines[a:b] for a, b in spans]
+	blocks[index], blocks[other] = blocks[other], blocks[index]
+	for i, block in enumerate(blocks, 1):
+		block[0] = re.sub(r'^(###\s+)\d+', rf'\g<1>{i}', block[0])
+	path.write_text(''.join(prefix + [line for block in blocks for line in block]), encoding='utf-8')
+	return True
 
 def enabled_for(job, workflow, state):
 	preferred = core.preferred_workflows(job)
