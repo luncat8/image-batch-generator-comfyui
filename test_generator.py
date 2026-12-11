@@ -462,7 +462,7 @@ class GeneratorTests(unittest.TestCase):
 				{ genre_id: 'blues', style: 'Delta blues, instrumental guitar' },
 				{ genre_id: 'jazz', style: 'Cool jazz combos' },
 			];""",
-			# an explicit export of the composed list
+				# an explicit export of the composed list
 			"""module.exports = {list: [{genre_id:'blues', sample_id:'main',
 				stable:{text:'TrackType: Music, Genre: Blues', seconds:30, steps:8},
 				yue2:{style:'Delta blues, instrumental guitar', lyrics:''}}]};""",
@@ -492,6 +492,15 @@ class GeneratorTests(unittest.TestCase):
 		flat_yue, = core.music.read_pack([{'genre_id': 'blues', 'style': 'flat YuE'}])
 		self.assertEqual((flat_stable['adapter'], flat_stable['steps']), ('stable-audio', 8))
 		self.assertEqual((flat_yue['adapter'], flat_yue['sample_id']), ('yue2', 'main'))
+
+	def test_js_prompt_pack_accepts_guarded_commonjs_export(self):
+		import prompt_js
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / 'guarded.js'
+			path.write_text("const stableAudioPrompts = [{genre_id:'blues'}]; "
+				"if (typeof module !== 'undefined') { module.exports = {stableAudioPrompts}; }", encoding='utf-8')
+			data = prompt_js.read(path)
+			self.assertEqual(data[0]['genre_id'], 'blues')
 
 	def test_js_prompt_pack_parses_js_syntax(self):
 		import prompt_js

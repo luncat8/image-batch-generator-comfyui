@@ -234,15 +234,39 @@ class _Source:
 				return self.semicolon()
 
 
-def parse(text, name):
+def parse(text, name, initial_bindings=None):
 	"""Parse top-level data declarations into (bindings, exports)."""
 	source = _Source(text, name)
-	bindings, exports = {}, None
+	bindings, exports = dict(initial_bindings or {}), None
 	while True:
 		source.blank()
 		if source.done():
 			return bindings, exports
-		if source.literal('module'):
+		if source.literal('if'):
+			# Ignore runtime condition text and parse data declarations in its block.
+			source.expect('(')
+			depth = 1
+			while depth:
+				if source.done():
+					source.fail("unclosed '(' condition")
+				ch = source.text[source.pos]
+				source.pos += 1
+				depth += (ch == '(') - (ch == ')')
+			source.blank()
+			source.expect('{')
+			start, depth = source.pos, 1
+			while depth:
+				if source.done():
+					source.fail("unclosed '{' if block")
+				ch = source.text[source.pos]
+				source.pos += 1
+				depth += (ch == '{') - (ch == '}')
+			body = source.text[start:source.pos - 1]
+			inner_bindings, inner_exports = parse(body, name, bindings)
+			bindings.update(inner_bindings)
+			if inner_exports is not None:
+				exports = inner_exports
+		elif source.literal('module'):
 			source.expect('.')
 			source.expect('exports')
 			source.expect('=')
