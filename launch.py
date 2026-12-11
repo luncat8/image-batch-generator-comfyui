@@ -279,11 +279,15 @@ def _quoted(text):
 
 
 def append_prompt(path, category, title, target, text, workflow=None):
-	"""Append one valid Markdown prompt card and return its parsed job key."""
+	"""Append one valid Markdown prompt card and return its parsed job key.
+
+	`text` may be empty: that writes a draft card (heading only) which the
+	gallery shows in its list as an empty prompt to be filled in later.
+	"""
 	path = Path(path)
 	category, title, target, text = (str(value).strip() for value in (category, title, target, text))
-	if not all((category, title, target, text)):
-		raise SystemExit('category, title, target, and prompt text are required')
+	if not all((category, title, target)):
+		raise SystemExit('category, title, and target are required')
 	if workflow and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', workflow):
 		raise SystemExit(f'invalid workflow stem {workflow!r}')
 	if any(token in value for value in (category, title) for token in ('\n', '\r', '·', '→', '`')):
@@ -297,9 +301,11 @@ def append_prompt(path, category, title, target, text, workflow=None):
 	if any(item['target'] == target for item in items):
 		raise SystemExit(f'a prompt already uses target {target!r}')
 	lines = [f'### {len(items) + 1} · {category} · {title} → `{target}`']
-	if workflow:
+	if workflow and text:
 		lines.append(f'*For: {workflow}*')
-	lines.extend((_quoted(text), ''))
+	if text:
+		lines.append(_quoted(text))
+	lines.append('')   # the blank line that separates this card from the next
 	path.parent.mkdir(parents=True, exist_ok=True)
 	path.write_text(old.rstrip() + ('\n\n' if old.strip() else '') + '\n'.join(lines), encoding='utf-8')
 	try:
@@ -307,6 +313,18 @@ def append_prompt(path, category, title, target, text, workflow=None):
 	except BaseException:
 		path.write_text(old, encoding='utf-8')
 		raise
+
+
+def draft_heading(path, stem='new'):
+	"""(category, target) for a fresh card appended to `path`: the pack's
+	last category, and a target no card in it uses yet."""
+	items = core.read_prompts(path)
+	used = {item['target'] for item in items}
+	category = ((items[-1].get('heading') or {}).get('category') or 'art') if items else 'art'
+	target, suffix = f'{stem}.png', 2
+	while target in used:
+		target, suffix = f'{stem}-{suffix}.png', suffix + 1
+	return category, target
 
 
 _PROMPT_HEADING = re.compile(r'^###\s+(\d+)\s*·\s*([^·]+)\s*·\s*(.+?)\s*→\s*`([^`]+)`\s*$')
@@ -318,11 +336,8 @@ def _prompt_spans(lines):
 		for n, start in enumerate(starts)]
 
 
-def replace_prompt_text(path, target, text, workflow=None):
-	"""Replace the quoted text for a card (fallback or one named model block)."""
-	path = Path(path)
-	original = path.read_text(encoding='utf-8')
-	lines = original.splitlines(keepends=True)
+def _find_prompt(lines, target):
+	"""The (start, end) line span of exactly one card with `target`."""
 	matches = []
 	for start, end in _prompt_spans(lines):
 		match = _PROMPT_HEADING.match(lines[start].rstrip('\r\n'))
@@ -330,7 +345,17 @@ def replace_prompt_text(path, target, text, workflow=None):
 			matches.append((start, end))
 	if len(matches) != 1:
 		raise SystemExit(f'expected one prompt with target {target!r}, found {len(matches)}')
-	start, end = matches[0]
+	return matches[0]
+
+
+def _replace_span_text(lines, start, end, text, workflow=None):
+	"""Rewrite the quoted text of one card inside `lines`, in place.
+
+	`workflow=None` targets the fallback region, a stem targets that
+	`*For: stem*` block. Clearing text the card never had is a no-op;
+	giving a blocks-only card fallback text starts a region above the
+	`*For:`/`*Style:`/`*ID:` lines.
+	"""
 	body = lines[start + 1:end]
 	active = None
 	regions = []
@@ -373,11 +398,68 @@ def replace_prompt_text(path, target, text, workflow=None):
 			body.extend([f'*For: {workflow}*\n'] + [line + '\n' for line in quoted])
 		else:
 			body[marker + 1:marker + 1] = [line + '\n' for line in quoted]
-	else:
-		raise SystemExit('this prompt has no fallback text to edit')
+	elif quoted:
+		body[0:0] = [line + '\n' for line in quoted]
 	lines[start + 1:end] = body
+
+
+def replace_prompt_text(path, target, text, workflow=None):
+	"""Replace the quoted text for a card (fallback or one named model block)."""
+	path = Path(path)
+	original = path.read_text(encoding='utf-8')
+	lines = original.splitlines(keepends=True)
+	start, end = _find_prompt(lines, target)
+	_replace_span_text(lines, start, end, text, workflow)
 	path.write_text(''.join(lines), encoding='utf-8')
 	# Ensure the edited file remains parseable before reporting success.
+	try:
+		parse_prompts(path)
+	except BaseException:
+		path.write_text(original, encoding='utf-8')
+		raise
+
+
+def update_prompt(path, old_target, category=None, title=None, target=None,
+		text=None, workflow=None):
+	"""Rewrite one card's heading and/or quoted text in a single write.
+
+	The gallery's inline card editor saves through this: any combination
+	of the `### N · category · title → target` heading fields and the
+	prompt text, written once, parse-checked, rolled back on failure.
+	"""
+	path = Path(path)
+	original = path.read_text(encoding='utf-8')
+	lines = original.splitlines(keepends=True)
+	start, end = _find_prompt(lines, old_target)
+	match = _PROMPT_HEADING.match(lines[start].rstrip('\r\n'))
+	if category is not None or title is not None or target is not None:
+		new_category = match.group(2) if category is None else str(category).strip()
+		new_title = match.group(3) if title is None else str(title).strip()
+		new_target = old_target if target is None else str(target).strip()
+		if not all((new_category, new_title, new_target)):
+			raise SystemExit('category, title, and target are required')
+		# only a changed field is validated: a heading the pack already
+		# holds must stay saveable even if it is unusual
+		if new_category != match.group(2) and any(
+				token in new_category for token in ('\n', '\r', '·', '→', '`')):
+			raise SystemExit('category cannot contain Markdown heading delimiters')
+		if new_title != match.group(3) and any(
+				token in new_title for token in ('\n', '\r', '·', '→', '`')):
+			raise SystemExit('title cannot contain Markdown heading delimiters')
+		name = Path(new_target)
+		if ('\n' in new_target or '\r' in new_target or name.is_absolute()
+				or '..' in name.parts or not name.suffix):
+			raise SystemExit('target must be a relative filename with an extension')
+		if new_target != old_target:
+			other = [m.group(4) for s, _e in _prompt_spans(lines) if s != start
+				for m in [_PROMPT_HEADING.match(lines[s].rstrip('\r\n'))] if m]
+			if new_target in other:
+				raise SystemExit(f'a prompt already uses target {new_target!r}')
+		ending = '\r\n' if lines[start].endswith('\r\n') else '\n' if lines[start].endswith('\n') else ''
+		lines[start] = f'### {match.group(1)} · {new_category} · {new_title} → `{new_target}`{ending}'
+	if text is not None:
+		_replace_span_text(lines, start, end, str(text).strip(), workflow)
+	path.write_text(''.join(lines), encoding='utf-8')
 	try:
 		parse_prompts(path)
 	except BaseException:
@@ -420,8 +502,11 @@ def preferred_for(job):
 
 def caption_for(job, workflow):
 	if workflow in job.get('workflow_prompts', {}):
-		return job['workflow_prompts'][workflow]
-	return job['caption'] if job.get('fallback_texts', job['texts']) else None
+		text = job['workflow_prompts'][workflow]
+	else:
+		text = job['caption'] if job.get('fallback_texts', job['texts']) else None
+	# a blank caption is a draft card the gallery has not filled in yet
+	return text if text and text.strip() else None
 
 
 def parse_prompts(path):

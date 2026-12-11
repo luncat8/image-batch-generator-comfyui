@@ -388,6 +388,45 @@ class GeneratorTests(unittest.TestCase):
 			self.assertEqual(launch.append_prompt(empty, 'art', 'First', 'first.png', 'A first prompt')['target'],
 				'first.png')
 
+	def test_draft_prompt_append_update_and_caption_guard(self):
+		with tempfile.TemporaryDirectory() as directory:
+			pack = Path(directory) / 'prompts.md'
+			pack.write_text('# Pack\n\n'
+				'### 1 · art · Moon → `moon.png`\n> A small moon.\n', encoding='utf-8')
+			# an empty draft appends, parses, and never produces a caption
+			created = launch.append_prompt(pack, 'art', 'New prompt', 'new.png', '')
+			self.assertEqual(created['target'], 'new.png')
+			self.assertEqual(created['texts'], [''])
+			self.assertEqual(created['heading'], {'category': 'art', 'title': 'New prompt'})
+			self.assertIsNone(launch.caption_for(created, None))
+			# the batch engine skips the draft entirely
+			items = core.read_prompts(pack)
+			self.assertEqual(core.texts_for(items[1], 'missing-workflow'), [])
+			# draft_heading reuses the pack's category and avoids its targets
+			category, target = launch.draft_heading(pack)
+			self.assertEqual(category, 'art')
+			self.assertEqual(target, 'new-2.png')
+			# one write updates heading fields and text together
+			launch.update_prompt(pack, 'new.png', category='photo', title='Planet',
+				target='planet.png', text='A red planet.')
+			items = launch.parse_prompts(pack)
+			self.assertEqual([item['target'] for item in items], ['moon.png', 'planet.png'])
+			self.assertEqual(items[-1]['caption'], 'A red planet.')
+			self.assertEqual(items[-1]['heading'], {'category': 'photo', 'title': 'Planet'})
+			self.assertEqual(launch.caption_for(items[-1], None), 'A red planet.')
+			# clearing the text turns it back into a draft
+			launch.update_prompt(pack, 'planet.png', text='')
+			self.assertEqual(launch.parse_prompts(pack)[-1]['caption'], '')
+			self.assertIsNone(launch.caption_for(launch.parse_prompts(pack)[-1], None))
+			# a target collision is refused and leaves the file alone
+			with self.assertRaisesRegex(SystemExit, 'already uses target'):
+				launch.update_prompt(pack, 'planet.png', target='moon.png')
+			self.assertIn('`planet.png`', pack.read_text(encoding='utf-8'))
+			# an empty model block never reaches the file
+			with self.assertRaisesRegex(SystemExit, 'empty or repeated For block'):
+				launch.update_prompt(pack, 'planet.png', text='',
+					workflow='image_moss_image_t2i')
+
 	def test_attach_files_updates_project_and_rejects_duplicate_item_id(self):
 		with tempfile.TemporaryDirectory() as directory:
 			root = Path(directory)

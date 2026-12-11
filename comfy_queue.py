@@ -216,6 +216,9 @@ def read_prompts(path):
 			game = where in ('space', 'landed', 'career', 'video')
 			current = {'type': category if game else label,
 				'situation': where if game else category,
+				# the heading verbatim, so an editor can round-trip the
+				# `### N · category · title → target` line without guessing
+				'heading': {'category': category, 'title': label},
 				'target': target, 'style': '', 'parts': [], 'blocks': []}
 			items.append(current)
 			continue
@@ -261,7 +264,10 @@ def read_prompts(path):
 			if not item['texts']:
 				item['texts'] = [next(iter(preferred.values()))]
 		if not item['texts']:
-			raise SystemExit(f"empty caption for {item['target']}")
+			# a draft card: the gallery appends a heading before any text
+			# exists, shows it empty in the list, and texts_for() keeps
+			# every queue path from rendering it blank
+			item['texts'] = ['']
 		item['text'] = item['texts'][0]
 	if not items:
 		raise SystemExit(f'no captions found in {path}')
@@ -287,8 +293,11 @@ def validate_item_ids(items):
 def texts_for(item, workflow):
 	preferred = item.get('workflow_prompts', {})
 	if workflow in preferred:
-		return [preferred[workflow]]
-	return item.get('fallback_texts', item['texts'])
+		texts = [preferred[workflow]]
+	else:
+		texts = item.get('fallback_texts', item['texts'])
+	# blank strings are draft cards (empty prompts): never queue those
+	return [text for text in texts if text and text.strip()]
 
 
 def preferred_workflows(item):

@@ -171,6 +171,17 @@ selected workflow. Cards can be deleted (with undo, files go to
 installed projects in-place; `+ add project…` registers an external project
 JSON for the session (persisted in `projects.json`, git-ignored).
 
+Prompts are edited **in the list, never in a separate window**: `Edit prompt`
+(or a double-click on the caption) opens the card's own form — category,
+title, target and the prompt text — and `Save` writes it back to the Markdown
+pack in one parse-checked write. The **+** button beside each file in the
+Prompt files list appends an **empty prompt** to that exact file, reveals it
+and opens its editor; `+ prompt` in the toolbar does the same through a file
+chooser, and `+ from template` appends the selected model's default prompt
+from `prompt_templates.json` (first checked workflow that has one wins). The
+↑ / ↓ buttons on a card reorder it inside its file without rebuilding the
+list.
+
 The Workflows and Prompt files lists have **select all / deselect all** above
 them. `Queue all enabled` fills the queue **per workflow** by default — every
 job of one graph before the next graph starts — so ComfyUI loads each model

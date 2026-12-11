@@ -20,7 +20,6 @@ is a fixed 20 px instead of a fraction of the window.
 import json
 import math
 import os
-import re
 import queue
 import random
 import shutil
@@ -31,7 +30,7 @@ import time
 import tkinter.font as tkfont
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, filedialog, ttk
+from tkinter import messagebox, filedialog
 from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
@@ -268,8 +267,9 @@ class PromptCard(tk.Frame):
 		chk.pack(side="left")
 		Tooltip(chk, "include this prompt in batch runs (launch.py reads it too)")
 		cbg, cfg_ = CHIP.get(job["category"], (BTN_ACTIVE, DIM))
-		tk.Label(head, text=job["category"], bg=cbg, fg=cfg_, padx=7,
-				 pady=1, font=F(8, True)).pack(side="left", padx=(8, 0))
+		self.chip_lbl = tk.Label(head, text=job["category"], bg=cbg, fg=cfg_, padx=7,
+								 pady=1, font=F(8, True))
+		self.chip_lbl.pack(side="left", padx=(8, 0))
 		self.off_lbl = tk.Label(head, text="off", bg=BAD, fg=SELECT, padx=6,
 								pady=1, font=F(8, True))
 		self.pending_lbl = tk.Label(head, text="", bg=bg, fg=WAIT, font=F(9))
@@ -278,19 +278,19 @@ class PromptCard(tk.Frame):
 		self.count_lbl.pack(side="right")
 
 		# ---- caption
-		self.caption_lbl = tk.Label(self, text=("\n\n".join((["Fallback: " + job["caption"]] if job.get("fallback_texts") else []) +
-			[f"{name}: {text}" for name, text in job["workflow_prompts"].items()])
-			if job.get("workflow_prompts") else job["caption"]), justify="left", bg=bg,
+		self.caption_lbl = tk.Label(self, text=self.caption_text(), justify="left", bg=bg,
 									fg=FG if self.enabled else DIM, font=F(9))
 		self.caption_lbl.pack(fill="x", pady=(4, 2))
 		self.set_wrap()
+		self.caption_lbl.bind("<Double-Button-1>", lambda _e: app.edit_prompt(key))
+		Tooltip(self.caption_lbl, "double-click to edit this prompt")
 
 		# ---- meta line
-		self.meta_lbl = tk.Label(
-			self, text=(f"Audio · {job['adapter']} · {job['sample_id']}" if job.get("media") == "audio"
-				else f"{job['aspect_ratio']}  ·  {job['megapixels']} MP  ·  target {job['filename']}"),
-			bg=bg, fg=FAINT, font=F(8))
+		self.meta_lbl = tk.Label(self, text=self.meta_text(), bg=bg, fg=FAINT, font=F(8))
 		self.meta_lbl.pack(anchor="w")
+
+		# ---- inline editor (opened by Edit prompt / double-click)
+		self.editor = None
 
 		# ---- thumbnails
 		self.thumb_box = tk.Frame(self, bg=bg)
@@ -339,6 +339,220 @@ class PromptCard(tk.Frame):
 		if wrap != self.wrap:
 			self.wrap = wrap
 			self.caption_lbl.configure(wraplength=wrap)
+
+	def caption_text(self):
+		"""What the caption label shows: the fallback and every model block,
+		or a hint when the card is still an empty draft."""
+		job = self.job
+		if job.get("workflow_prompts"):
+			text = "\n\n".join(
+				(["Fallback: " + job["caption"]] if job.get("fallback_texts") else []) +
+				[f"{name}: {t}" for name, t in job["workflow_prompts"].items()])
+		else:
+			text = job["caption"]
+		if not text.strip():
+			text = "(no text yet - Edit prompt to type it)"
+		return text
+
+	def meta_text(self):
+		job = self.job
+		if job.get("media") == "audio":
+			return f"Audio · {job['adapter']} · {job['sample_id']}"
+		return f"{job['aspect_ratio']}  ·  {job['megapixels']} MP  ·  target {job['filename']}"
+
+	def refresh_content(self):
+		"""The pack changed under the card (its text, not its identity):
+		rewrite only the widgets whose content moved."""
+		job = self.app.jobs.get(self.key)
+		if job is None:
+			return
+		self.job = job
+		cbg, cfg_ = CHIP.get(job["category"], (BTN_ACTIVE, DIM))
+		self.chip_lbl.configure(text=job["category"], bg=cbg, fg=cfg_)
+		self.caption_lbl.configure(text=self.caption_text())
+		self.meta_lbl.configure(text=self.meta_text())
+		self.set_wrap()
+
+	# ------------------------------------------------------------ inline edit
+	def _scope_text(self, scope):
+		"""The stored text of one block of this card."""
+		job = self.job
+		if scope == "Fallback":
+			texts = job.get("fallback_texts")
+			if texts is None:
+				texts = job.get("texts", [])
+			return texts[0] if texts else ""
+		return job.get("workflow_prompts", {}).get(scope, "")
+
+	def start_edit(self):
+		"""Edit this card inside the list: heading fields plus the prompt
+		text, the same form for a brand-new draft and for any old card."""
+		if self.editor is not None:
+			self.e_text.focus_set()
+			return True
+		if Path(self.app.job_md[self.key]).suffix.lower() != ".md":
+			self.app.status("this prompt pack cannot be edited in place")
+			return False
+		job = self.job
+		bg, F = self.bg, self.app.F
+		fallback = bool(job.get("fallback_texts", job.get("texts")))
+		scopes = (["Fallback"] if fallback else []) + list(job.get("workflow_prompts", {}))
+		if not scopes:
+			self.app.status("no editable prompt text was found")
+			return False
+		self._drafts, self._scope, self._scope_var = {}, None, None
+		ed = self.editor = tk.Frame(self, bg=bg, highlightthickness=1,
+									highlightbackground=ACCENT)
+
+		# heading: category · title → target
+		cols = tk.Frame(ed, bg=bg)
+		cols.pack(fill="x", padx=8, pady=(8, 2))
+
+		def field(label, value, width):
+			cell = tk.Frame(cols, bg=bg)
+			cell.pack(side="left", fill="x", expand=True, padx=(0, 6))
+			tk.Label(cell, text=label, bg=bg, fg=FAINT, font=F(7)).pack(anchor="w")
+			box = tk.Entry(cell, width=width, bg=BG, fg=FG, insertbackground=FG,
+						   relief="flat", highlightthickness=1, highlightbackground=EDGE)
+			box.pack(fill="x", ipady=3)
+			box.insert(0, value)
+			return box
+
+		heading = job.get("heading") or {}
+		self.e_cat = field("category", heading.get("category") or job.get("category", ""), 12)
+		self.e_title = field("title", heading.get("title") or job.get("type", ""), 20)
+		self.e_target = field("target", job["target"], 16)
+
+		# block scope, only when the card carries model blocks
+		if job.get("workflow_prompts"):
+			row = tk.Frame(ed, bg=bg)
+			row.pack(fill="x", padx=8, pady=(2, 0))
+			tk.Label(row, text="text block", bg=bg, fg=FAINT, font=F(7)).pack(
+				side="left", padx=(0, 6))
+			initial = next((s for s in scopes if self._scope_text(s).strip()), scopes[0])
+			self._scope = initial
+			self._scope_var = tk.StringVar(value=initial)
+			self._scope_var.trace_add("write", self._scope_changed)
+			tk.OptionMenu(row, self._scope_var, initial, *scopes).pack(side="left")
+		else:
+			self._scope = "Fallback" if fallback else scopes[0]
+
+		body = tk.Frame(ed, bg=BG)
+		body.pack(fill="both", expand=True, padx=8, pady=(4, 2))
+		self.e_text = tk.Text(body, wrap="word", bg=BG, fg=FG, insertbackground=FG,
+							  font=F(9), relief="flat", undo=True, padx=8, pady=6, height=6)
+		scroll = tk.Scrollbar(body, command=self.e_text.yview, bg=BTN)
+		self.e_text.configure(yscrollcommand=scroll.set)
+		self.e_text.pack(side="left", fill="both", expand=True)
+		scroll.pack(side="right", fill="y")
+		self.e_text.insert("1.0", self._scope_text(self._scope))
+
+		bar = tk.Frame(ed, bg=bg)
+		bar.pack(fill="x", padx=8, pady=(2, 8))
+		tk.Label(bar, text="Ctrl+Enter saves · Esc cancels", bg=bg, fg=FAINT,
+				 font=F(7)).pack(side="left")
+		self.app.mkbtn(bar, "Cancel", self._cancel_edit).pack(side="right")
+		self.app.mkbtn(bar, "Save", self._save_edit, primary=True).pack(
+			side="right", padx=(0, 6))
+		for widget in (self.e_text, self.e_cat, self.e_title, self.e_target):
+			widget.bind("<Control-Return>", self._save_edit)
+			widget.bind("<Escape>", self._cancel_edit)
+		# the app-wide Ctrl+Z deletes the last render: inside the editor it
+		# has to undo the text instead (and stop before bind_all sees it)
+		self.e_text.bind("<Control-z>", self._text_undo)
+
+		self.caption_lbl.pack_forget()
+		self.meta_lbl.pack_forget()
+		ed.pack(fill="x", before=self.thumb_box, pady=(4, 2))
+		self.e_text.focus_set()
+		return True
+
+	def _scope_changed(self, *_args):
+		new = self._scope_var.get()
+		if new == self._scope:
+			return
+		if self._scope is not None and self.editor is not None:
+			self._drafts[self._scope] = self.e_text.get("1.0", "end-1c")
+		self._scope = new
+		self.e_text.delete("1.0", "end")
+		self.e_text.insert("1.0", self._drafts.get(new, self._scope_text(new)))
+
+	def _close_editor(self):
+		ed = self.editor
+		if ed is None:
+			return
+		self.editor = None
+		try:
+			ed.destroy()
+		except tk.TclError:
+			pass
+		self.meta_lbl.pack(anchor="w", before=self.thumb_box)
+		self.caption_lbl.pack(fill="x", pady=(4, 2), before=self.meta_lbl)
+
+	def _cancel_edit(self, _event=None):
+		self._close_editor()
+		self.app.status("edit cancelled")
+		return "break"
+
+	def _text_undo(self, _event=None):
+		try:
+			self.e_text.edit_undo()
+		except tk.TclError:
+			pass
+		return "break"
+
+	def _save_edit(self, _event=None):
+		"""Write the form back to the Markdown pack, one file write."""
+		app = self.app
+		if self.editor is None:
+			return "break"
+		if self._scope is not None:
+			self._drafts[self._scope] = self.e_text.get("1.0", "end-1c")
+		scope = self._scope
+		workflow = None if scope in (None, "Fallback") else scope
+		text = self.e_text.get("1.0", "end-1c").strip()
+		category = self.e_cat.get().strip()
+		title = self.e_title.get().strip()
+		target = self.e_target.get().strip()
+		if workflow and not text:
+			messagebox.showinfo("Empty block",
+				"A model block cannot be empty - clear the Fallback text\n"
+				"instead, or delete the *For:* block in the prompt file.",
+				parent=app)
+			return "break"
+		md_name = app.job_md[self.key]
+		path = next((p for p in app.md_paths if p.name == md_name), None)
+		if path is None:
+			messagebox.showerror("Could not save prompt",
+				f"prompt file {md_name} is not attached to this project", parent=app)
+			return "break"
+		old_target = self.job["target"]
+		try:
+			launch.update_prompt(path, old_target, category=category, title=title,
+								 target=target, text=text, workflow=workflow)
+		except (SystemExit, OSError, ValueError) as error:
+			messagebox.showerror("Could not save prompt", str(error), parent=app)
+			return "break"
+		self._close_editor()
+		if target != old_target:
+			# the slug - and with it the card's key - follows the target
+			if not app._reload_jobs():
+				return "break"
+			key = next((k for k in reversed(app.job_order)
+				if app.job_md.get(k) == path.name and app.jobs[k].get("target") == target), None)
+			if key:
+				app._reveal_key(key)
+			app.status(f"saved - prompt renamed to {target}")
+		else:
+			try:
+				app._load_project_files()
+			except (SystemExit, OSError, ValueError) as error:
+				messagebox.showerror("Could not reload prompts", str(error), parent=app)
+				return "break"
+			self.refresh_content()
+			app.update_sidebar_stats()
+			app.status(f"saved prompt in {path.name}")
+		return "break"
 
 	# ------------------------------------------------------------ enable paint
 	def _paint_enable(self):
@@ -1203,12 +1417,21 @@ class App(tk.Tk):
 					 bg=PANEL, fg=FAINT, font=F9, wraplength=240,
 					 justify="left").pack(anchor="w")
 		for p in self.md_paths:
+			row = tk.Frame(box, bg=PANEL)
+			row.pack(fill="x", anchor="w")
 			var = tk.BooleanVar(value=self.md_enabled(p.name))
-			tk.Checkbutton(box, text=p.name, variable=var,
+			tk.Checkbutton(row, text=p.name, variable=var,
 						   command=lambda p=p, v=var: self._md_toggle(p, v),
 						   bg=PANEL, fg=FG, selectcolor=SELECT,
 						   activebackground=PANEL, anchor="w", bd=0,
-						   font=F9).pack(fill="x", anchor="w")
+						   font=F9).pack(side="left", fill="x", expand=True, anchor="w")
+			if p.suffix.lower() == ".md":
+				plus = tk.Button(row, text="+", command=lambda p=p: self.add_prompt_to(p),
+					bd=0, cursor="hand2", padx=7, pady=0,
+					bg=BTN, fg=FG, activebackground=BTN_ACTIVE, activeforeground=FG,
+					font=self.F(9, True))
+				plus.pack(side="right")
+				Tooltip(plus, f"add a new empty prompt to {p.name}")
 			st = tk.Label(box, text="", bg=PANEL, fg=FAINT, font=self.F(8))
 			st.pack(anchor="w", padx=(20, 0))
 			self.md_stats[p.name] = (var, st)
@@ -1721,6 +1944,15 @@ class App(tk.Tk):
 			if issues is None:   # a bulk run filters its cards before calling
 				self.status(f"'{job['slug']}' is disabled - enable it first")
 			return 0
+		blocks = [job.get("caption", "")] + list(job.get("workflow_prompts", {}).values())
+		if not any((text or "").strip() for text in blocks):
+			# an empty draft card: never send a blank prompt to a model
+			message = "this prompt has no text yet - use Edit prompt first"
+			if issues is None:
+				messagebox.showinfo("Empty prompt", message, parent=self)
+			else:
+				issues.append(f"'{job['slug']}': {message}")
+			return 0
 		if workflows is not None:
 			# already the enabled, compatible ones, in the plan's queue order
 			wfs = [self.wf_by_stem[stem] for stem in workflows
@@ -1850,165 +2082,224 @@ class App(tk.Tk):
 		self.status(f'{"checked" if value else "unchecked"} {len(self.job_order)} prompt(s)' +
 			('' if changed else ' (already set)'))
 
-	def _prompt_target_default(self, title):
-		stem = re.sub(r'[^A-Za-z0-9_-]+', '-', title.strip()).strip('-').lower() or 'new-prompt'
-		used = {Path(job['filename']).name for job in self.jobs.values()}
-		candidate, suffix = f'{stem}.png', 2
-		while candidate in used:
-			candidate, suffix = f'{stem}-{suffix}.png', suffix + 1
-		return candidate
+	def _pick_prompt_file(self):
+		"""Which Markdown pack a new prompt belongs to; None = cancelled.
 
-	def _editable_prompt_file(self):
-		return next((path for path in self.md_paths if path.suffix.lower() == '.md'), None)
+		One pack answers directly; several open a small chooser, because
+		adding to "whatever file comes first" landed in the wrong one.
+		"""
+		mds = [path for path in self.md_paths if path.suffix.lower() == '.md']
+		if not mds:
+			messagebox.showerror('No Markdown prompt file',
+				'Add a Markdown prompt file to this project first.', parent=self)
+			return None
+		if len(mds) == 1:
+			return mds[0]
+		win = tk.Toplevel(self)
+		win.title('Add prompt to…')
+		win.configure(bg=PANEL)
+		win.transient(self)
+		win.resizable(False, False)
+		chosen = []
+		var = tk.StringVar(value=str(mds[0]))
+		pad = tk.Frame(win, bg=PANEL, padx=18, pady=14)
+		pad.pack(fill='both', expand=True)
+		tk.Label(pad, text='Choose the prompt file:', bg=PANEL, fg=FG,
+				 font=self.F(10, True)).pack(anchor='w')
+		for path in mds:
+			tk.Radiobutton(pad, text=path.name, variable=var, value=str(path),
+				bg=PANEL, fg=FG, selectcolor=SELECT, activebackground=PANEL,
+				anchor='w', bd=0, font=self.F(9)).pack(fill='x', pady=(4, 0))
+		bar = tk.Frame(pad, bg=PANEL)
+		bar.pack(fill='x', pady=(12, 0))
+
+		def ok(_event=None):
+			chosen.append(Path(var.get()))
+			win.destroy()
+
+		self.mkbtn(bar, 'Cancel', win.destroy).pack(side='right')
+		self.mkbtn(bar, 'Add here', ok, primary=True).pack(side='right', padx=(0, 8))
+		win.bind('<Escape>', lambda _e: win.destroy())
+		win.bind('<Return>', ok)
+		win.grab_set()
+		self.wait_window(win)
+		return chosen[0] if chosen else None
 
 	def add_prompt(self):
-		file_path = self._editable_prompt_file()
-		if file_path is None:
-			messagebox.showerror('No Markdown prompt file',
-				'Add a Markdown prompt file to this project first.', parent=self)
-			return
-		self._show_prompt_editor(mode='add', file_path=file_path)
+		"""The toolbar's '+ prompt': an empty card in the chosen pack."""
+		path = self._pick_prompt_file()
+		if path is not None:
+			self.add_prompt_to(path)
+
+	def add_prompt_to(self, path):
+		"""Append an empty prompt to `path`, reveal it and edit it in place."""
+		if path.suffix.lower() != '.md':
+			messagebox.showinfo('Cannot add here',
+				'New prompts are added to Markdown packs.', parent=self)
+			return None
+		if self.mode == self.GRID:
+			self.toggle_mode()
+		try:
+			category, target = launch.draft_heading(path)
+			launch.append_prompt(path, category, 'New prompt', target, '')
+		except (SystemExit, OSError, ValueError) as error:
+			messagebox.showerror('Could not add prompt', str(error), parent=self)
+			return None
+		if not self._reload_jobs():
+			return None
+		return self._reveal_new(path, target,
+			f'added an empty prompt to {path.name} - type its text')
+
+	def _reveal_new(self, path, target, message):
+		"""Reveal the card just appended under `target` and open its editor."""
+		key = next((k for k in reversed(self.job_order)
+			if self.job_md.get(k) == path.name and self.jobs[k].get('target') == target), None)
+		if key is None:
+			self.status(f'appended to {path.name} but could not find it in the list')
+			return None
+		card = self.cards.get(key)
+		if card is not None:
+			card.start_edit()   # first: the grown card is what gets revealed
+		self._reveal_key(key)
+		self.status(message)
+		return key
 
 	def add_prompt_from_template(self):
-		file_path = self._editable_prompt_file()
-		if file_path is None:
-			messagebox.showerror('No Markdown prompt file',
-				'Add a Markdown prompt file to this project first.', parent=self)
-			return
+		"""The selected model's default prompt, appended to the chosen pack.
+
+		With several models checked the first one that has a template in
+		prompt_templates.json wins; the card opens in the inline editor so
+		the starter text can be adjusted before it is kept.
+		"""
+		path = self._pick_prompt_file()
+		if path is None:
+			return None
 		try:
 			templates = launch.prompt_templates()
 		except SystemExit as error:
 			messagebox.showerror('Prompt templates', str(error), parent=self)
-			return
-		selected = [path.stem for path in self.wf_paths if self.wf_enabled(path.name)]
+			return None
+		selected = [p.stem for p in self.wf_paths if self.wf_enabled(p.name)]
 		choice = next((stem for stem in selected if stem in templates), None)
 		if choice is None:
 			available = ', '.join(templates) or 'none'
 			messagebox.showinfo('No matching template',
 				'Check a workflow with a prompt template first. Available templates: ' + available,
 				parent=self)
-			return
-		title = f'New {choice} prompt'
-		self._show_prompt_editor(mode='add', workflow=choice, text=templates[choice],
-			title=title, file_path=file_path)
+			return None
+		if self.mode == self.GRID:
+			self.toggle_mode()
+		try:
+			category, target = launch.draft_heading(path)
+			launch.append_prompt(path, category, f'New {choice} prompt', target,
+				templates[choice], workflow=choice)
+		except (SystemExit, OSError, ValueError) as error:
+			messagebox.showerror('Could not add prompt', str(error), parent=self)
+			return None
+		if not self._reload_jobs():
+			return None
+		return self._reveal_new(path, target,
+			f'added the {choice} template to {path.name} - edit it below')
 
 	def edit_prompt(self, key):
-		job = self.jobs.get(key)
-		if job is None:
+		"""Edit a prompt inside its own card - no separate window."""
+		if key not in self.jobs:
 			return
 		if Path(self.job_md[key]).suffix.lower() != '.md':
 			messagebox.showinfo('Cannot edit this prompt',
 				'In-place editing is available for Markdown prompt packs.', parent=self)
 			return
-		fallback = bool(job.get('fallback_texts', job.get('texts')))
-		scope_options = (['Fallback'] if fallback else []) + list(job.get('workflow_prompts', {}))
-		if not scope_options:
-			messagebox.showerror('Cannot edit prompt', 'No editable prompt text was found.', parent=self)
+		if self.mode == self.GRID:
+			self.status('switch to cards view (G) to edit prompts')
 			return
-		default_scope = 'Fallback' if fallback else scope_options[0]
-		self._show_prompt_editor(mode='edit', key=key, scope_options=scope_options,
-			initial_scope=default_scope)
-
-	def _show_prompt_editor(self, mode, key=None, workflow=None, text='', title='', scope_options=None,
-			initial_scope=None, file_path=None):
-		"""A small modal editor writes directly back to the selected Markdown pack."""
-		win = tk.Toplevel(self)
-		win.title('Add prompt' if mode == 'add' else 'Edit prompt')
-		win.configure(bg=PANEL)
-		win.transient(self)
-		win.geometry('760x620')
-		win.minsize(520, 400)
-		pad = tk.Frame(win, bg=PANEL, padx=14, pady=12)
-		pad.pack(fill='both', expand=True)
-		F = self.F
-		if mode == 'add':
-			file_path = file_path or self._editable_prompt_file()
-			category_var = tk.StringVar(value='art')
-			title_var = tk.StringVar(value=title or 'New prompt')
-			target_var = tk.StringVar(value=self._prompt_target_default(title_var.get()))
-			for row, (label, var) in enumerate((('Category', category_var), ('Title', title_var), ('Target file', target_var))):
-				tk.Label(pad, text=label, background=PANEL, foreground=FG, font=F(9, True)).grid(
-					row=row, column=0, sticky='w', pady=4)
-				entry = tk.Entry(pad, textvariable=var, bg=BTN, fg=FG, insertbackground=FG,
-					relief='flat', highlightthickness=1, highlightbackground=EDGE)
-				entry.grid(row=row, column=1, sticky='ew', padx=(10, 0), pady=4, ipady=4)
-			row = 3
-			if workflow:
-				tk.Label(pad, text=f'Template for {workflow}', background=PANEL,
-					foreground=FAINT, font=F(9)).grid(row=row, column=0, columnspan=2, sticky='w', pady=(4, 8))
-				row += 1
-			scope_var = None
-		else:
-			category_var = title_var = target_var = None
-			file_path = self.job_md[key]
-			job = self.jobs[key]
-			scope_var = tk.StringVar(value=initial_scope or 'Fallback')
-			ttk.Label(pad, text='Prompt block', background=PANEL, foreground=FG,
-				font=F(9, True)).grid(row=0, column=0, sticky='w', pady=4)
-			tk.OptionMenu(pad, scope_var, scope_var.get(), *(scope_options or [])).grid(
-				row=0, column=1, sticky='w', padx=(10, 0), pady=4)
-			if not text:
-				text = (job['caption'] if scope_var.get() == 'Fallback'
-					else job.get('workflow_prompts', {}).get(scope_var.get(), ''))
-			row = 1
-		tk.Label(pad, text='Prompt text', background=PANEL, foreground=FG,
-			font=F(9, True)).grid(row=row, column=0, columnspan=2, sticky='w', pady=(6, 4))
-		editor = tk.Frame(pad, bg=BG)
-		editor.grid(row=row + 1, column=0, columnspan=2, sticky='nsew')
-		text_box = tk.Text(editor, wrap='word', bg=BG, fg=FG, insertbackground=FG,
-			font=F(10), relief='flat', undo=True, padx=8, pady=8)
-		scrollbar = tk.Scrollbar(editor, command=text_box.yview, bg=BTN)
-		text_box.configure(yscrollcommand=scrollbar.set)
-		text_box.pack(side='left', fill='both', expand=True)
-		scrollbar.pack(side='right', fill='y')
-		text_box.insert('1.0', text)
-		bar = tk.Frame(pad, bg=PANEL)
-		bar.grid(row=row + 2, column=0, columnspan=2, sticky='ew', pady=(10, 0))
-		pad.grid_columnconfigure(1, weight=1)
-		pad.grid_rowconfigure(row + 1, weight=1)
-
-		def save():
-			value = text_box.get('1.0', 'end-1c').strip()
-			try:
-				if mode == 'add':
-					launch.append_prompt(file_path, category_var.get(), title_var.get(),
-						target_var.get(), value, workflow=workflow)
-				else:
-					job = self.jobs[key]
-					scope = scope_var.get()
-					launch.replace_prompt_text(file_path, job['target'], value,
-						workflow=None if scope == 'Fallback' else scope)
-			except (SystemExit, OSError, ValueError) as error:
-				messagebox.showerror('Could not save prompt', str(error), parent=win)
-				return
-			win.destroy()
-			self.reload_prompt_files()
-			self.status(('added prompt to ' if mode == 'add' else 'updated prompt in ') + file_path.name)
-
-		self.mkbtn(bar, 'Cancel', win.destroy).pack(side='right')
-		self.mkbtn(bar, 'Save prompt', save, primary=True).pack(side='right', padx=(0, 8))
-		win.bind('<Escape>', lambda _event: win.destroy())
-		win.bind('<Control-Return>', lambda _event: save())
-		win.grab_set()
-		text_box.focus_set()
+		card = self.cards.get(key)
+		if card is not None:
+			card.start_edit()
 
 	def move_prompt(self, key, delta):
 		job = self.jobs.get(key)
 		if job is None:
 			return
 		path = next((p for p in self.md_paths if p.name == self.job_md[key]), None)
-		if path is None:
+		if path is None or path.suffix.lower() != '.md':
+			self.status('this prompt pack cannot be reordered')
 			return
 		try:
 			moved = launch.reorder_prompt(path, job['target'], delta)
 		except (SystemExit, OSError, ValueError) as error:
 			messagebox.showerror('Could not reorder prompt', str(error), parent=self)
 			return
-		if moved:
-			self.reload_prompt_files()
-			self.status(f'moved {job["target"]} {"up" if delta < 0 else "down"} in {path.name}')
-		else:
+		if not moved:
 			self.status('prompt is already at the ' + ('top' if delta < 0 else 'bottom') + ' of this file')
+			return
+		# re-read the pack and re-stack the same card widgets: no output
+		# scan, no thumbnail flush, no sidebar rebuild - the full reload
+		# this used to do blinked the whole list on every arrow click
+		try:
+			self._load_project_files()
+		except (SystemExit, OSError, ValueError) as error:
+			messagebox.showerror('Could not reload prompts', str(error), parent=self)
+			return
+		self._reorder_cards()
+		self.status(f'moved {job["target"]} {"up" if delta < 0 else "down"} in {path.name}')
+
+	def _reorder_cards(self):
+		"""Re-stack the existing card widgets in file order after a reorder.
+
+		Nothing is destroyed: thumbnails keep their photos, the scroll
+		offset holds (the content height does not change), the buttons and
+		any open inline editor stay alive.
+		"""
+		keys = [k for k in self.job_order if self.matches(k)]
+		selected_key = (self.visible_keys[self.selected]
+			if 0 <= self.selected < len(self.visible_keys) else None)
+		if self.mode != self.LIST or set(keys) != set(self.cards):
+			self.rebuild_cards()
+			return
+		for card in self.cards.values():
+			card.pack_forget()
+		for key in keys:
+			self.cards[key].pack(fill='x', padx=LIST_PAD, pady=(0, LIST_PAD))
+		self.visible_keys = keys
+		self.key_index = {key: i for i, key in enumerate(keys)}
+		self.selected = self.key_index.get(selected_key, -1) if selected_key else -1
+		self._paint_selection()
+		self.list_area.refresh()
+		self.update_sidebar_stats()
+
+	def _reload_jobs(self):
+		"""Re-read the prompt packs and repaint the cards.
+
+		Lighter than reload_prompt_files(): the file list, the output scan
+		and the thumbnail cache stay untouched - adding and editing cards
+		change card text, not the project's files.
+		"""
+		try:
+			self._load_project_files()
+		except (SystemExit, OSError, ValueError) as error:
+			messagebox.showerror('Could not load prompts', str(error), parent=self)
+			return False
+		self.rebuild_cards()
+		return True
+
+	def _reveal_key(self, key):
+		"""Select `key` in the list and scroll its card into view."""
+		if self._filter_job:
+			self.after_cancel(self._filter_job)
+			self._filter_job = None
+		if key not in self.visible_keys:
+			if self.filter_var.get().strip():
+				self.filter_var.set('')   # its trace schedules a rebuild
+				if self._filter_job:
+					self.after_cancel(self._filter_job)
+					self._filter_job = None
+			self.rebuild_cards()
+		if key not in self.cards:
+			return False
+		self.selected = self.key_index.get(key, -1)
+		self.list_area.body.update_idletasks()   # a just-opened editor grew the card
+		self._paint_selection(scroll=True)
+		return True
 
 	def run_batch(self, force=False):
 		if self.batch_proc and self.batch_proc.poll() is None:
