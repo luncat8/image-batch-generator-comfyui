@@ -246,7 +246,7 @@ tile pack.
 
 ### Music generation
 
-The batch CLI supports Stable Audio and YuE2 packs in JSON or plain JavaScript, collects model provenance, and writes `genre_id` into both models' sidecars. JavaScript packs are parsed directly — top-level `const` arrays (`stableAudioPrompts`, `yue2Prompts`, …) and `module.exports` both work, with no Node dependency. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
+The batch CLI supports Stable Audio and YuE2 packs in JSON or plain JavaScript, collects model provenance, and writes `genre_id` into both models' sidecars. JavaScript packs are parsed directly — top-level `const` arrays (`stableAudioPrompts`, `yue2Prompts`, …) and `module.exports` both work, with no Node dependency. Runtime glue is skipped, not rejected: braceless `if (…) module.exports = …;` guards, object methods and `publish(…)` calls all load, and a composer whose `list` is filled at run time (`js/prompts.js`) is rebuilt from its sibling `js/prompts/stable-audio.js` + `js/prompts/yue2.js`, reported on one console line. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
 
 ```sh
 python3 comfy_queue.py --prompts music-tree \

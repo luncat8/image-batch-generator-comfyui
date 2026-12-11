@@ -8,6 +8,13 @@ Supported syntax: `const`/`let`/`var` declarations (optionally `export const`),
 backtick strings, numbers, booleans, null, comments, trailing commas, object
 shorthand (`{ stableAudioPrompts }`) and references to earlier consts.
 
+Runtime glue is skipped rather than rejected: a braceless `if (…)
+module.exports = pack;`, object methods (`publish() { … }`) and calls on
+already-bound data (`pack.publish(a, b)`). A composer file like
+`js/prompts.js` builds its `list` inside such a call, so when the file itself
+yields no rows the sibling per-model packs in `js/prompts/` are composed the
+same way the runtime would: rows paired per `genre_id`/`sample_id`.
+
 When the Music Tree checkout sits next to this generator under the same
 parent directory, `find_checkout()` discovers its `js/prompts.js`, so
 `--prompts music-tree` loads the pack with no configuration.
@@ -71,6 +78,96 @@ class _Source:
 		self.pos = end
 		return True
 
+	def balanced(self, opening, closing):
+		"""Consume a `(`/`[`/`{` group through its closing char and return its text.
+
+		Quotes are skipped by the group counters, so a paren or brace inside a
+		prompt string never ends a condition or an argument list early.
+		"""
+		self.blank()
+		if not self.text.startswith(opening, self.pos):
+			self.fail(f'expected {opening!r}')
+		start = self.pos + 1
+		depth, pos, text = 1, start, self.text
+		while pos < len(text):
+			ch = text[pos]
+			if ch in '\'"`':
+				pos = self.skip_string(pos)
+				continue
+			depth += (ch == opening) - (ch == closing)
+			if not depth:
+				self.pos = pos + 1
+				return text[start:pos]
+			pos += 1
+		self.fail(f"unclosed {opening!r}")
+
+	def skip_string(self, pos):
+		"""`pos` is at an opening quote; return the index after its closing quote."""
+		quote, pos = self.text[pos], pos + 1
+		while pos < len(self.text):
+			ch = self.text[pos]
+			if ch == '\\':
+				pos += 2
+				continue
+			if ch == quote:
+				return pos + 1
+			pos += 1
+		self.pos, self.fail(f'unterminated {quote} string')
+
+	def skip_statement(self):
+		"""Drop one runtime statement - a call, an assignment - up to its `;`.
+
+		Data declarations and exports are the pack; everything else in these
+		files only fills objects at run time and has no static value.
+		"""
+		self.skip_until(';', asi=True)
+
+	def skip_member(self):
+		"""Drop one non-data object member - a method, an arrow - up to its `,`.
+
+		A member cannot be scanned for a statement end: a method body holds its
+		own `;` and braces, so the scan would run past the closing `}`.
+		"""
+		self.skip_until(',')
+
+	def skip_until(self, stop, asi=False):
+		"""Skip to `stop` at bracket depth 0, ignoring quotes and nested groups."""
+		depth, pos, text = 0, self.pos, self.text
+		while pos < len(text):
+			ch = text[pos]
+			if ch in '\'"`':
+				pos = self.skip_string(pos)
+				continue
+			if ch in '([{':
+				depth += 1
+			elif ch in ')]}':
+				if not depth:  # a close of the enclosing group: stop before it
+					break
+				depth -= 1
+			elif not depth and ch == stop:
+				pos += stop == ';'  # a statement's `;` is part of it
+				break
+			elif asi and not depth and ch == '\n' and self.ended_at(pos):
+				break
+			pos += 1
+		self.pos = pos
+
+	def ended_at(self, newline):
+		"""True when the line break at `newline` ends a call-style statement."""
+		text, end, depth = self.text, newline - 1, 0
+		while end >= 0:
+			ch = text[end]
+			if ch in ')]}':
+				depth += 1
+			elif ch in '([{':
+				if not depth:
+					return False
+				depth -= 1
+			elif not depth and ch not in ' \t\r\n':
+				return ch in ')}'
+			end -= 1
+		return False
+
 	def expect(self, word):
 		if not self.literal(word):
 			self.fail(f'expected {word!r}')
@@ -125,17 +222,43 @@ class _Source:
 			if self.text.startswith('}', self.pos):
 				self.pos += 1
 				return result
+			if self.text.startswith('...', self.pos):
+				self.skip_member()  # spread: nothing static to read
+				self.literal(',')
+				continue
 			ch = self.text[self.pos]
-			key = self.string() if ch in '\'"`' else self.word()
-			self.blank()
-			if self.text.startswith(':', self.pos):
-				self.pos += 1
-				result[key] = self.value(bindings)
-			elif key in bindings:
-				result[key] = bindings[key]  # shorthand: { stableAudioPrompts }
+			if ch == '[':
+				self.balanced('[', ']')  # computed key: not pack data
+				key = None
 			else:
-				self.fail(f'unknown object key {key!r}; '
-					'shorthand needs a matching const')
+				key = self.string() if ch in '\'"`' else self.word()
+			self.blank()
+			# anything after a key that is not data (a method, an arrow) is
+			# runtime glue: skip it, keep the object's data keys
+			if key is not None and self.text.startswith(':', self.pos):
+				self.pos += 1
+				self.blank()
+				if self.text[self.pos:self.pos + 1] in ('(', '<'):
+					self.skip_member()  # function data: not static
+				else:
+					result[key] = self.value(bindings)
+			elif key is None:
+				self.skip_member()      # computed key: no static name
+			elif self.text.startswith('(', self.pos):
+				self.balanced('(', ')')  # method signature
+				self.blank()
+				if self.text.startswith('{', self.pos):
+					self.balanced('{', '}')  # ... and its body
+				else:
+					self.skip_member()
+			elif self.text[self.pos:self.pos + 1] in ('}', ','):
+				if key in bindings:
+					result[key] = bindings[key]  # shorthand: { stableAudioPrompts }
+				else:
+					self.fail(f'unknown object key {key!r}; '
+						'shorthand needs a matching const')
+			else:
+				self.skip_member()      # arrow shorthand or similar
 			self.blank()
 			if self.literal(','):
 				continue
@@ -222,10 +345,10 @@ class _Source:
 				break
 		else:
 			self.blank()
-			peek = IDENT.match(self.text, self.pos)
-			self.fail('expected a const/let/var data declaration or '
-				f"module.exports, found {peek.group()!r}" if peek else
-				'expected a const/let/var data declaration or module.exports')
+			if self.done():
+				return
+			self.skip_statement()  # a runtime call, not a data declaration
+			return
 		while True:
 			name = self.word()
 			self.expect('=')
@@ -243,25 +366,19 @@ def parse(text, name, initial_bindings=None):
 		if source.done():
 			return bindings, exports
 		if source.literal('if'):
-			# Ignore runtime condition text and parse data declarations in its block.
-			source.expect('(')
-			depth = 1
-			while depth:
-				if source.done():
-					source.fail("unclosed '(' condition")
-				ch = source.text[source.pos]
-				source.pos += 1
-				depth += (ch == '(') - (ch == ')')
+			# The guard's condition is runtime; its block holds the data (or a
+			# braceless `module.exports = pack;` one-liner).
+			source.balanced('(', ')')
 			source.blank()
-			source.expect('{')
-			start, depth = source.pos, 1
-			while depth:
-				if source.done():
-					source.fail("unclosed '{' if block")
-				ch = source.text[source.pos]
-				source.pos += 1
-				depth += (ch == '{') - (ch == '}')
-			body = source.text[start:source.pos - 1]
+			if not source.text.startswith('{', source.pos):
+				# `module.exports = pack;` on one line: the guard body is the rest
+				inner_bindings, inner_exports = parse(source.text[source.pos:], name, bindings)
+				bindings.update(inner_bindings)
+				if inner_exports is not None:
+					exports = inner_exports
+				source.pos = len(source.text)
+				continue
+			body = source.balanced('{', '}')
 			inner_bindings, inner_exports = parse(body, name, bindings)
 			bindings.update(inner_bindings)
 			if inner_exports is not None:
@@ -339,14 +456,75 @@ def pack_of(bindings, exports, name):
 
 
 def read(path):
-	"""Parse a prompt pack file into Python data for music.read_pack."""
+	"""Parse a prompt pack file into Python data for music.read_pack.
+
+	Anything rebuilt or skipped is reported on one console line, so a batch
+	log shows why a composer pack did not read as plainly as it looked.
+	"""
 	path = Path(path)
+	pack, notes = _pack(path)
+	if notes:
+		print(f'{path.name}: ' + '; '.join(notes))
+	if not (pack.get('list') if isinstance(pack, dict) else pack):
+		raise SystemExit(f'{path.name}: no prompts found; expected const arrays '
+			'or module.exports holding prompt rows')
+	return pack
+
+
+def _pack(path):
+	"""The pack plus a note for every runtime part that had to be skipped."""
+	pack = _load(path)
+	if isinstance(pack, list):
+		return pack, []
+	notes = []
+	composer_rows = _composer_rows(path, pack, notes)
+	if composer_rows is not None:
+		return dict(pack, list=composer_rows), notes
+	return pack, notes
+
+
+def _load(path):
+	"""The data a single file declares: its exported or declared prompt arrays."""
 	try:
 		text = path.read_text(encoding='utf-8-sig')
 	except OSError as err:
 		raise SystemExit(f'{path}: cannot read the prompt file ({err})')
 	bindings, exports = parse(text, path.name)
 	return pack_of(bindings, exports, path.name)
+
+
+def _model_packs(directory):
+	"""(file name, rows) for every per-model pack in a sibling `prompts/` dir."""
+	found = []
+	for sibling in sorted(directory.glob('*.js')):
+		if model_of(sibling.stem) is None:
+			continue
+		rows = _load(sibling)
+		if isinstance(rows, dict):
+			rows = rows.get('list')
+		if isinstance(rows, list) and rows:
+			found.append((sibling.name, rows))
+	return [(name, rows) for name, rows in found
+		if isinstance(model_of(name), str)]
+
+
+def _composer_rows(path, pack, notes):
+	"""Rows for a composer file whose static `list` is filled at run time.
+
+	A Music Tree style `js/prompts.js` publishes by calling into
+	`js/prompts/stable-audio.js` and `js/prompts/yue2.js`. Pairing those two
+	files per `genre_id`/`sample_id` is what `publish()` does, so the rows
+	are the ones the page would show. None means "not a composer".
+	"""
+	if pack.get('list') or not isinstance(pack.get('models'), dict):
+		return None
+	packs = _model_packs(path.parent / 'prompts')
+	if not packs:
+		return None
+	notes.append('composed ' + ' + '.join(
+		f'{len(rows)} from prompts/{name}' for name, rows in packs)
+		+ ': its own list is filled by publish() at run time')
+	return pair(packs, path.name)['list']
 
 
 # ------------------------------------------------------------- discovery

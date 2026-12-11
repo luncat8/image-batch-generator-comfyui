@@ -133,7 +133,11 @@ writable project instead.
 Music Tree's composed `js/prompts.js` can be used directly, alongside its
 flat `js/prompts/stable-audio.js` and `js/prompts/yue2.js` exports. A composed
 entry carries `genre_id`, optional `sample_id` (defaults to `main`), and
-`stable` / `yue2` blocks. Stable Audio reads `text`, `seconds`, and optional
+`stable` / `yue2` blocks. The composer computes that list in `publish()`, not
+in a literal, so a read that finds the list empty pairs the sibling
+`stable-audio.js` and `yue2.js` rows instead and says so on the console.
+Runtime code in these files — the guarded `module.exports` one-liner, object
+methods, `require()` calls — is skipped, never a parse error. Stable Audio reads `text`, `seconds`, and optional
 `steps` (default 8); YuE2 reads `style` and optional `lyrics` (default empty).
 Each model uses only its own block, so the same `--seed` and `--variants`
 compare matching genre/sample takes without reusing mismatched prompt text.

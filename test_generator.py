@@ -637,6 +637,77 @@ class GeneratorTests(unittest.TestCase):
 			self.assertIsNone(prompt_js.find_checkout(empty))
 			self.assertIsNone(prompt_js.locate('textures', root=empty))
 
+	def test_js_composer_reads_guardless_if_and_runtime_glue(self):
+		"""The real Music Tree files: braceless `if` export guards, object
+		methods and publish() calls must not stop the read (it used to fail
+		with "expected '{'" on yue2.js:182)."""
+		import prompt_js
+		guard = ("const yue2Prompts = [{genre_id: 'blues', sample_id: 'main', "
+			"lyrics: '', style: 'Delta blues'}];\n"
+			"if (typeof module !== 'undefined' && module.exports) module.exports = yue2Prompts;\n")
+		composer = """const generationPrompts = {
+	models: { yue2: { label: 'YuE2', workflow: 'audio_yue2_text2music_api' } },
+	list: [],
+	publish(stableList, yue2List) {
+		this.list = [];
+		return this;
+	},
+	get(genreId) {
+		return this.byGenre[genreId] || null;
+	}
+};
+if (typeof module !== 'undefined' && module.exports) {
+	generationPrompts.publish(require('./prompts/yue2.js'));
+	module.exports = generationPrompts;
+}
+"""
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp) / 'music-tree'
+			(root / 'js' / 'prompts').mkdir(parents=True)
+			(root / 'js' / 'prompts' / 'stable-audio.js').write_text(
+				"const stableAudioPrompts = [{genre_id: 'jazz', sample_id: 'main', "
+				"seconds: 30, steps: 8, text: 'Tags'}]\n"
+				"if (typeof module !== 'undefined' && module.exports) "
+				"module.exports = stableAudioPrompts;\n", encoding='utf-8')
+			(root / 'js' / 'prompts' / 'yue2.js').write_text(guard, encoding='utf-8')
+			composed = root / 'js' / 'prompts.js'
+			composed.write_text(composer, encoding='utf-8')
+			# per-model export: the braceless guard is enough
+			self.assertEqual(len(core.music.read_pack(prompt_js.read(
+				root / 'js' / 'prompts' / 'yue2.js'))), 1)
+			# composer: model metadata and object methods are runtime glue,
+			# and the empty static list is rebuilt from the sibling packs
+			with contextlib.redirect_stdout(io.StringIO()) as printed:
+				pack = prompt_js.read(composed)
+			self.assertIn('prompts.js: composed 1 from prompts/stable-audio.js '
+				'+ 1 from prompts/yue2.js', printed.getvalue())
+			self.assertEqual(pack['models']['yue2']['workflow'], 'audio_yue2_text2music_api')
+			self.assertEqual([row['genre_id'] for row in pack['list']], ['jazz', 'blues'])
+			items = core.music.read_pack(pack)
+			self.assertEqual(sorted((item['adapter'], item['genre_id']) for item in items),
+				[('stable-audio', 'jazz'), ('yue2', 'blues')])
+			# object members that are code, not data: the data keys survive
+			glue = Path(tmp) / 'glue.js'
+			glue.write_text("const base = { genre_id: 'blues', sample_id: 'main' };\n"
+				"const pack = {\n"
+				"\t...base,\n"
+				"\tstable: { text: 'Tags', seconds: 30 },\n"
+				"\tasync go() { return 'x,y'; },\n"
+				"\tget list() { return []; },\n"
+				"\t['computed']: 1,\n\n"
+				"\tlabel: 'Blues',\n"
+				"};\n"
+				"module.exports = { list: [pack] };\n", encoding='utf-8')
+			row, = prompt_js.read(glue)['list']
+			self.assertEqual((row['label'], row['stable']['seconds']), ('Blues', 30))
+			self.assertNotIn('computed', row)
+			# a real, unreadable composer still names its file
+			composed.write_text('const runtime = []; runtime.push(1);',
+				encoding='utf-8')
+			with self.assertRaises(SystemExit) as err:
+				core.music.read_pack(prompt_js.read(composed))
+			self.assertIn('prompts.js', str(err.exception))
+
 	def test_cli_autodetects_music_tree_pack(self):
 		import prompt_js
 		with tempfile.TemporaryDirectory() as directory:
