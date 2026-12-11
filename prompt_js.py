@@ -20,6 +20,8 @@ parent directory, `find_checkout()` discovers its `js/prompts.js`, so
 `--prompts music-tree` loads the pack with no configuration.
 """
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent  # the generator checkout
@@ -554,6 +556,35 @@ def find_checkout(root=None):
 		if named or marked:
 			return named or marked
 	return None
+
+
+def publish_audio(source, root=None):
+	"""Copy collected audio into a nearby Music Tree checkout and rebuild its index.
+
+	Music Tree's own builder is authoritative for its asset layout: it copies
+	takes into ``generated/<genre>/<model>/...`` and refreshes
+	``generated/index.js``. Return a user-readable status; a missing checkout
+	means there is nothing to publish, not an error.
+	"""
+	pack = find_checkout(root)
+	if pack is None:
+		return None
+	checkout = pack.parent.parent
+	builder = checkout / 'tools' / 'build-generated-index.cjs'
+	if not builder.is_file():
+		return False, f'Music Tree found at {checkout}, but tools/build-generated-index.cjs is missing'
+	node = shutil.which('node')
+	if not node:
+		return False, 'Music Tree audio copy needs Node.js on PATH'
+	try:
+		result = subprocess.run([node, str(builder), '--src', str(Path(source).resolve())],
+			cwd=checkout, capture_output=True, text=True, timeout=180, check=False)
+	except (OSError, subprocess.TimeoutExpired) as error:
+		return False, f'Could not publish audio to Music Tree: {error}'
+	if result.returncode:
+		detail = (result.stderr or result.stdout).strip()
+		return False, f'Music Tree audio index failed: {detail or result.returncode}'
+	return True, f'Copied Music Tree audio into {checkout / "generated"}: {result.stdout.strip()}'
 
 
 def locate(source, base=None, root=None):

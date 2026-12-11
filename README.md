@@ -255,7 +255,9 @@ python3 comfy_queue.py --prompts music-tree \
   --types blues --workflow audio_yue2_text2music_api --seed 4100 --variants 2
 ```
 
-When the Music Tree checkout sits next to this repo under the same parent directory, it is detected automatically: `--prompts music-tree` resolves to its `js/prompts.js`, `--prompts music-tree/stable-audio` to the per-model export, and the shipped `projects/music-tree.json` (which leaves `prompts` empty) picks the pack up without any flag. Two sibling `const` arrays are paired per `genre_id`/`sample_id` into the composed form.
+When the Music Tree checkout sits next to this repo under the same parent directory, it is detected automatically: `--prompts music-tree` resolves to its `js/prompts.js`, `--prompts music-tree/stable-audio` to the per-model export, and the shipped `projects/music-tree.json` (which leaves `prompts` empty) picks the pack up without any flag. The desktop gallery also displays that discovered pack for the Music Tree project. Two sibling `const` arrays are paired per `genre_id`/`sample_id` into the composed form.
+
+After Music Tree audio takes are collected, the CLI and desktop gallery run the checkout's `tools/build-generated-index.cjs` when available. That canonical builder copies compatible takes into the Music Tree checkout's `generated/` asset tree and refreshes `generated/index.js`, so the site's Generated tab can play them. Node.js must be on `PATH`; source renders and sidecars remain in this generator's configured output folder.
 
 See the [Music Tree plan and commands](projects/music-tree-plan.md), [audio pack format](projects/README.md), and centralized [prompt-writing skills](skills/README.md).
 

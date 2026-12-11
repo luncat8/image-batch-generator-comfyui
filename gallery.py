@@ -1205,6 +1205,9 @@ class App(tk.Tk):
 		self.batch_win = None
 		self._audio_path = self._audio_process = None
 		self._audio_buttons = {}
+		self._music_tree_publish_job = None
+		self._music_tree_publish_running = False
+		self._music_tree_publish_again = False
 		self.view_w = 0          # list viewport width, from the canvas Configure
 		self._stop = False
 		self._thumb_cache = {}
@@ -1675,14 +1678,14 @@ class App(tk.Tk):
 
 	def select_all_prompts(self):
 		changed = self._set_all("prompts", self.md_stats, True)
-		self._paint_card_state(self.job_enabled)
+		self.rebuild_cards()
 		self.update_sidebar_stats()
 		self.status(f"{len(self.md_stats)} prompt file(s) enabled"
 					+ ("" if changed else " (already were)"))
 
 	def clear_all_prompts(self):
 		changed = self._set_all("prompts", self.md_stats, False)
-		self._paint_card_state(lambda _key: False)
+		self.rebuild_cards()
 		self.update_sidebar_stats()
 		self.status("all prompt files disabled - nothing queues until one is on"
 					if changed else "all prompt files were disabled")
@@ -1715,12 +1718,9 @@ class App(tk.Tk):
 		self.st.setdefault("prompts", {})[p.name] = bool(var.get())
 		self.save_state_now()
 		self.status(f"state.toml saved - prompt file {p.name}")
-		for key in self.md_jobs.get(p.name, []):
-			card = self.cards.get(key)
-			if card is not None:
-				card.enabled = self.job_enabled(key) and bool(var.get())
-				card._paint_enable()
-				card.paint_bg(self.card_bg(card))
+		# A disabled file is omitted from the prompt list, not just dimmed.
+		# Rebuild once after the state write so both cards and grid mode agree.
+		self.rebuild_cards()
 		self.update_sidebar_stats()
 
 	def _wf_toggle(self, p, var):
@@ -2539,14 +2539,13 @@ class App(tk.Tk):
 			return
 		try:
 			if process.poll() is None:
+				# Kill and synchronously reap before returning: starting a new
+				# preview while an old ffplay still owns the device can mix audio
+				# or leave a player behind. ffplay is our direct child, so kill()
+				# is immediate and wait() releases the process handle as well.
 				process.kill()
-			try:
-				process.wait(timeout=0.5)
-			except subprocess.TimeoutExpired:
-				# A slow OS reap must not freeze the gallery; the killed process is
-				# no longer producing audio while its handle is reaped in background.
-				threading.Thread(target=process.wait, daemon=True).start()
-		except (OSError, ProcessLookupError):
+			process.wait()
+		except (OSError, ProcessLookupError, ChildProcessError):
 			pass
 
 	def preview_audio(self, path):
@@ -2577,6 +2576,36 @@ class App(tk.Tk):
 				self.stop_audio()
 				if code:
 					self.status(f"Audio preview failed (ffplay exited with code {code})")
+
+	def _schedule_music_tree_publish(self):
+		"""Debounce audio collection, then let Music Tree build its own index."""
+		if launch.core.prompt_js.CHECKOUT not in launch.CONFIG.get("name", "").casefold():
+			return
+		if launch.core.prompt_js.find_checkout(HERE) is None:
+			return
+		if self._music_tree_publish_running:
+			self._music_tree_publish_again = True
+			return
+		if self._music_tree_publish_job is not None:
+			self.after_cancel(self._music_tree_publish_job)
+		self._music_tree_publish_job = self.after(1800, self._publish_music_tree_audio)
+
+	def _publish_music_tree_audio(self):
+		self._music_tree_publish_job = None
+		if self._music_tree_publish_running:
+			self._music_tree_publish_again = True
+			return
+		self._music_tree_publish_running = True
+		output = self.out_dir
+
+		def publish():
+			try:
+				result = launch.core.prompt_js.publish_audio(output)
+			except Exception as error:
+				result = (False, str(error))
+			self.ev.put(("music_tree_published", result))
+
+		threading.Thread(target=publish, daemon=True).start()
 
 	def open_viewer(self, key, path):
 		if Path(path).suffix.lower() in AUDIO_EXTS:
@@ -2638,14 +2667,16 @@ class App(tk.Tk):
 			self.after_cancel(self._resize_job)
 			self._resize_job = None
 		top = self.list_area.top()
+		selected_key = (self.visible_keys[self.selected]
+			if 0 <= self.selected < len(self.visible_keys) else None)
 		for widget in self.list_area.body.winfo_children():
 			widget.destroy()
 		self.cards, self.grid_cells, self._grid_photo = {}, {}, {}
-		keys = [k for k in self.job_order if self.matches(k)]
+		keys = [k for k in self.job_order
+			if self.md_enabled(self.job_md[k]) and self.matches(k)]
 		self.visible_keys = keys
-		if self.selected >= len(keys):
-			self.selected = -1
 		self.key_index = {key: i for i, key in enumerate(keys)}
+		self.selected = self.key_index.get(selected_key, -1)
 		if self.mode == self.GRID:
 			self._build_grid(keys)
 		else:
@@ -2945,9 +2976,21 @@ class App(tk.Tk):
 			self.sync_cards()
 		elif kind == "downloaded":
 			_, jkey, names = item
-			slug = self.jobs.get(jkey, {}).get("slug", jkey)
-			self.status(f"saved {', '.join(names)} - new image in {slug}'s card")
+			job = self.jobs.get(jkey, {})
+			slug = job.get("slug", jkey)
+			self.status(f"saved {', '.join(names)} - new media in {slug}'s card")
 			self.update_pending_label()
+			if job.get("media") == "audio":
+				self._schedule_music_tree_publish()
+		elif kind == "music_tree_published":
+			self._music_tree_publish_running = False
+			result = item[1]
+			if result is not None:
+				ok, message = result
+				self.status(message if ok else f"Music Tree publish failed: {message}")
+			if self._music_tree_publish_again:
+				self._music_tree_publish_again = False
+				self._schedule_music_tree_publish()
 		elif kind == "job_failed":
 			_, _pid, jkey, msg = item
 			slug = self.jobs.get(jkey, {}).get("slug", jkey)

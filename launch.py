@@ -227,7 +227,19 @@ def find_workflows():
 
 
 def find_prompt_mds():
-	return [BASE / p for p in CONFIG['prompts']]
+	"""Configured prompt packs, plus a nearby Music Tree pack when appropriate.
+
+	The shipped Music Tree project intentionally keeps ``prompts`` empty so
+	its checkout remains the source of truth. Make that same adjacent checkout
+	visible to the desktop gallery as the CLI already does.
+	"""
+	paths = [BASE / p for p in CONFIG['prompts']]
+	identity = f'{CONFIG.get("name", "")} {PROJECT_PATH.stem}'.casefold()
+	if not paths and core.prompt_js.CHECKOUT in identity:
+		pack = core.prompt_js.find_checkout(HERE)
+		if pack is not None:
+			paths.append(pack)
+	return paths
 
 
 def attach_prompt_files(paths):
@@ -248,8 +260,9 @@ def attach_prompt_files(paths):
 	if not added:
 		return 0
 	core.validate_item_ids([item for path in current + added for item in core.read_prompts(path)])
-	config = dict(CONFIG, prompts=CONFIG['prompts'] + [os.path.relpath(path, BASE)
-		if path.drive == BASE.drive else str(path) for path in added])
+	all_paths = current + added
+	config = dict(CONFIG, prompts=[os.path.relpath(path, BASE)
+		if path.drive == BASE.drive else str(path) for path in all_paths])
 	temporary = PROJECT_PATH.with_suffix('.json.tmp')
 	temporary.write_text(json.dumps(config, ensure_ascii=False, indent='\t') + '\n', encoding='utf-8')
 	temporary.replace(PROJECT_PATH)

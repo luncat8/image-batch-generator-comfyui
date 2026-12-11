@@ -844,6 +844,22 @@ def collect(server, manifest, timeout, only_targets=None):
 	return not failed
 
 
+def publish_music_tree_audio(config, output):
+	"""Mirror collected Music Tree takes into its checkout's generated library."""
+	identity = str(config.get('name', '')).casefold()
+	if prompt_js.CHECKOUT not in identity:
+		return
+	folder = Path(output)
+	if not folder.is_dir() or not any(path.suffix.lower() in music.AUDIO_EXTS
+			for path in folder.rglob('*') if path.is_file()):
+		return
+	result = prompt_js.publish_audio(folder)
+	if result is None:
+		return
+	ok, message = result
+	print(('  + ' if ok else '  ! ') + message)
+
+
 def queue(server, jobs, args, client_id):
 	manifest = load_manifest()
 	queued = 0
@@ -1021,7 +1037,9 @@ def main(argv=None):
 
 	if args.collect:
 		try:
-			return 0 if collect(args.server, load_manifest(), args.timeout) else 1
+			ok = collect(args.server, load_manifest(), args.timeout)
+			publish_music_tree_audio(config, args.out)
+			return 0 if ok else 1
 		except ComfyError as err:
 			raise SystemExit(str(err))
 
@@ -1087,7 +1105,9 @@ def main(argv=None):
 	print(f'queued {queued}')
 	if args.wait and queued:
 		try:
-			return 0 if collect(args.server, manifest, args.timeout) else 1
+			ok = collect(args.server, manifest, args.timeout)
+			publish_music_tree_audio(config, args.out)
+			return 0 if ok else 1
 		except ComfyError as err:
 			raise SystemExit(str(err))
 	if queued:

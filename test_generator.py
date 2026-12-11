@@ -307,6 +307,54 @@ class GeneratorTests(unittest.TestCase):
 		self.assertEqual(launch.OUTPUT_DIR, before[3])
 		self.assertEqual(launch.STATE_PATH, before[4])
 
+	def test_music_tree_project_shows_and_persists_adjacent_pack(self):
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			project = root / 'music-tree.json'
+			project.write_text(json.dumps(dict(name='music-tree', prompts=[],
+				workflows='workflows', output='out')))
+			pack = root / 'neighbor' / 'music-tree' / 'js' / 'prompts.js'
+			pack.parent.mkdir(parents=True)
+			pack.write_text("module.exports = {list: [{genre_id: 'blues', "
+				"stable: {text: 'ambient', seconds: 30}, yue2: {style: 'ambient'}}]};",
+				encoding='utf-8')
+			extra = root / 'extra.md'
+			extra.write_text('### 1 · art · Moon → `art/moon.jpg`\n> A moon\n',
+				encoding='utf-8')
+			previous = launch.PROJECT_PATH
+			try:
+				launch.use_project(project)
+				with patch.object(core.prompt_js, 'find_checkout', return_value=pack):
+					self.assertEqual(launch.find_prompt_mds(), [pack])
+					self.assertEqual(launch.attach_prompt_files([extra]), 1)
+				self.assertEqual(set(launch.CONFIG['prompts']),
+					{str(Path('neighbor/music-tree/js/prompts.js')), 'extra.md'})
+			finally:
+				launch.use_project(previous)
+
+	def test_music_tree_audio_publisher_uses_checkouts_index_builder(self):
+		import prompt_js
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			checkout = root / 'music-tree'
+			builder = checkout / 'tools' / 'build-generated-index.cjs'
+			builder.parent.mkdir(parents=True)
+			builder.write_text('// fixture', encoding='utf-8')
+			pack = checkout / 'js' / 'prompts.js'
+			pack.parent.mkdir(parents=True)
+			pack.touch()
+			source = root / 'renders'
+			with patch.object(prompt_js, 'find_checkout', return_value=pack), \
+					patch.object(prompt_js.shutil, 'which', return_value='/node'), \
+					patch.object(prompt_js.subprocess, 'run',
+						return_value=SimpleNamespace(returncode=0, stdout='4 takes\\n', stderr='')) as run:
+				ok, message = prompt_js.publish_audio(source)
+			self.assertTrue(ok)
+			self.assertIn(str(checkout / 'generated'), message)
+			self.assertEqual(run.call_args.args[0],
+				['/node', str(builder), '--src', str(source.resolve())])
+			self.assertEqual(run.call_args.kwargs['cwd'], checkout)
+
 	def test_default_project_prefers_gravity_else_first_discovered(self):
 		found = core.discover_projects()
 		self.assertTrue(found, 'projects/ must contain at least one project')
@@ -900,7 +948,7 @@ if (typeof module !== 'undefined' && module.exports) {
 			self.assertIn('bg', a_button.configure.call_args.kwargs)
 			App.preview_audio(app, b)
 			first.kill.assert_called_once()
-			first.wait.assert_called_once_with(timeout=0.5)
+			first.wait.assert_called_once_with()
 			self.assertEqual(a_button.configure.call_args.kwargs['text'], '▶ Play')
 			self.assertEqual(b_button.configure.call_args.kwargs['text'], '■ Stop')
 			App.preview_audio(app, b)
@@ -916,6 +964,24 @@ if (typeof module !== 'undefined' && module.exports) {
 			App.preview_audio(app, a)
 			play.assert_not_called()
 			self.assertIn('ffplay', app.status.call_args.args[0])
+
+	@unittest.skipUnless(importlib.util.find_spec('tkinter'), 'Tkinter is not installed')
+	def test_disabled_prompt_file_is_removed_from_gallery_prompt_list(self):
+		from gallery import App
+
+		body = SimpleNamespace(winfo_children=lambda: [], update_idletasks=Mock())
+		area = SimpleNamespace(top=lambda: 0, body=body, refresh=Mock(), move_to=Mock())
+		app = SimpleNamespace(
+			_resize_job=None, list_area=area, visible_keys=['hidden', 'shown'], selected=0,
+			job_order=['hidden', 'shown'], job_md={'hidden': 'off.md', 'shown': 'on.md'},
+			md_enabled=lambda name: name == 'on.md', matches=lambda _key: True,
+			cards={}, grid_cells={}, _grid_photo={}, mode=App.GRID, GRID=App.GRID,
+			_build_grid=Mock(), _paint_selection=Mock(), columns=lambda: 1,
+			update_sidebar_stats=Mock())
+		self.assertEqual(App.rebuild_cards(app), 1)
+		self.assertEqual(app.visible_keys, ['shown'])
+		self.assertEqual(app.selected, -1)
+		app._build_grid.assert_called_once_with(['shown'])
 
 	def test_tile_check_reads_wrap_edges_and_writes_previews(self):
 		from tools.tile_check import analyse, read_png, write_png
