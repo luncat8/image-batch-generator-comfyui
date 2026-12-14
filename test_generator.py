@@ -187,6 +187,79 @@ class GeneratorTests(unittest.TestCase):
 		self.assertEqual(graph['140:131']['inputs']['height'], 640)
 		self.assertEqual(graph['140:133']['inputs']['value'], 6)
 
+	def test_global_length_binds_each_music_and_video_workflow(self):
+		# 0 / blank inherit each graph's own length; >0 redefines the graph's
+		# own control and nothing else (image graphs have none and ignore it)
+		cases = [(STABLE_WF, 'audio_stable_audio_3_medium_api', ('11', 'seconds'), 4, 33),
+			(ACE_WF, 'audio_ace_music_flash_api', ('4', 'value'), 120, 45),
+			(AUDIO_WF, 'audio_yue2_text2music_api', ('33:25', 'max_duration'), 120, 75),
+			(VIDEO_WF, 'video_minimax_pika_h3_flex_t2v_api', ('140:133', 'value'), 4, 12)]
+		for path, stem, (node, key), default, wanted in cases:
+			template = json.loads(path.read_text(encoding='utf-8'))
+			before = json.dumps(template)
+			graph = json.loads(before)
+			if node == '11':
+				found = core.length_binding(graph)[0]
+				self.assertEqual(found['seconds'], default)
+			else:
+				found = graph[node]['inputs']
+			self.assertEqual(found[key], default, stem)
+			job = dict(text='A test cue.', seed=3, target=f'{stem}.out', situation='video',
+				type='blues', cue='blues', genre_id='blues', sample_id='main', variant=0,
+				media='audio' if path is not VIDEO_WF else 'video',
+				item_id=None, workflow=stem)
+			if path is VIDEO_WF:
+				job.update(seed=3, target='video/test.mp4', situation='video')
+			inherited = core.patch_graph(template, job, settings(length=None))
+			self.assertEqual(json.dumps(template), before)
+			if node == '11':
+				self.assertEqual(core.length_binding(inherited)[0]['seconds'], default)
+			else:
+				self.assertEqual(inherited[node]['inputs'][key], default, stem)
+			redefined = core.patch_graph(template, job, settings(length=wanted))
+			if node == '11':
+				self.assertEqual(core.length_binding(redefined)[0]['seconds'], wanted, stem)
+			else:
+				self.assertEqual(redefined[node]['inputs'][key], wanted, stem)
+			self.assertEqual(json.dumps(template), before)
+
+	def test_global_length_wins_over_pack_duration_and_keeps_int_inputs(self):
+		template = json.loads(ACE_WF.read_text(encoding='utf-8'))
+		pack = {'list': [{'genre_id': 'blues', 'sample_id': 'main',
+			'ace': {'caption': 'Delta blues', 'duration': 180}}]}
+		item, = core.music.read_pack(pack)
+		job, = core.make_jobs([item], settings(seed=9, out='/tmp/len-test'), ['audio_ace_music_flash_api'])
+		graph = core.patch_graph(template, job, settings(length=None))
+		self.assertEqual(graph['4']['inputs']['value'], 180)   # pack duration stands when inheriting
+		graph = core.patch_graph(template, job, settings(length=45))
+		self.assertEqual(graph['4']['inputs']['value'], 45)    # global length redefines it
+		self.assertEqual(core.music.provenance(graph, dict(job, variant=0))['duration'], 45)
+		yue = json.loads(AUDIO_WF.read_text(encoding='utf-8'))
+		yue_job = dict(job, adapter='yue2', media='audio', workflow='audio_yue2_text2music_api')
+		graph = core.patch_graph(yue, yue_job, settings(length=45.4))
+		self.assertEqual(graph['33:25']['inputs']['max_duration'], 45)   # INT input stays an int
+		self.assertIsInstance(graph['33:25']['inputs']['max_duration'], int)
+
+	def test_global_length_refuses_out_of_range_and_bad_values(self):
+		video = json.loads(VIDEO_WF.read_text(encoding='utf-8'))
+		job = dict(text='A flag.', seed=1, target='video/test.mp4', situation='video')
+		with self.assertRaisesRegex(SystemExit, 'outside the video range'):
+			core.patch_graph(video, job, settings(length=30))
+		stable = json.loads(STABLE_WF.read_text(encoding='utf-8'))
+		with self.assertRaisesRegex(SystemExit, 'outside the stable-audio range'):
+			core.patch_graph(stable, dict(text='Cue.', seed=1, target='x.flac',
+				situation='sound', media='audio', cue='fly', workflow='s'), settings(length=500))
+		# image graphs have no length control and ignore the global value
+		image = json.loads((HERE / 'workflows' / 'image_z_image_turbo.json').read_text(encoding='utf-8'))
+		self.assertIsNone(core.length_binding(image))
+		self.assertEqual(core.normalize_length(None), None)
+		self.assertEqual(core.normalize_length(''), None)
+		self.assertEqual(core.normalize_length(0), None)
+		self.assertEqual(core.normalize_length('12.5'), 12.5)
+		for bad in ('-3', 'abc', 'inf', 'nan'):
+			with self.assertRaises(ValueError, msg=bad):
+				core.normalize_length(bad)
+
 	def test_unsupported_video_sampler_override(self):
 		with self.assertRaisesRegex(SystemExit, 'ManualSigmas'):
 			core.build(VIDEO_WF,

@@ -157,6 +157,7 @@ Queue Manager's current load action supports API prompts.
 --variants N               pictures per caption (default 1)
 --seed N                   base seed (default: the template's own seed)
 --size WxH / --aspect / --megapixels   resolution overrides
+--length SECONDS            audio/video length; 0 or omitted = each workflow's own
 --set NODE.INPUT=VALUE     raw template patch, repeatable
 --out DIR                  output directory (default: the project's output)
 --wait                     download renders as they finish
@@ -271,6 +272,8 @@ python3 comfy_queue.py --prompts music-tree \
 python3 comfy_queue.py --prompts music-tree \
   --types blues --workflow audio_ace_music_flash_api --seed 4100 --variants 2
 ```
+
+**Global length.** `--length SECONDS` (CLI) and the gallery's `length` slider (toolbar, beside variations) set the length of every audio and video graph queued in one run. 0 (the slider's *inherit* end, or omitting the flag) keeps each workflow's own length: ACE's duration primitive, YuE2's `max_duration`, Stable Audio's latent `seconds`, or the MiniMax video's seconds primitive. A value above 0 redefines it, and it overrides a pack's own per-prompt duration. Each graph is bound by its structure, and an out-of-range value is refused for that workflow instead of clamped. Ranges: ACE 0–600 s, Stable Audio 0–380 s, YuE2 0–600 s, video 1–15 s (the video range is an assumption, not documented for the local graph). Image graphs ignore it. The batch runner (`launch.py`) reads the same saved value.
 
 ACE packs carry their own `ace` block (`caption`, optional `lyrics`, optional `duration` in seconds up to 600); without one, the fallback block's text becomes the caption and the graph's 120 s duration applies. Prompt-writing rules are in [`skills/ace-music-flash/SKILL.md`](skills/ace-music-flash/SKILL.md).
 

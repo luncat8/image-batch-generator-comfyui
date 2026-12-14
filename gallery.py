@@ -88,6 +88,7 @@ DEFAULTS = {
 	"variations": 1,
 	"steps": "",        # "" = workflow default
 	"cfg": "",          # "" = workflow default
+	"length": 0,        # seconds for audio/video graphs; 0 = each workflow's own
 	"negative": launch.DEFAULT_NEGATIVE,
 	"slg": True,
 	"seamless": False,   # the viewer's 50% tile check, kept across images
@@ -1205,6 +1206,7 @@ class App(tk.Tk):
 		self._thumb_order = []
 		self._resize_job = None
 		self._filter_job = None
+		self._length_save_job = None
 		self._last_scan = None
 		self.files_by_key = {}
 		self.orphans = 0
@@ -1301,6 +1303,7 @@ class App(tk.Tk):
 				   highlightbackground=EDGE, highlightcolor=ACCENT).pack(
 			side="left", padx=4)
 		self.spin_var.trace_add("write", self._spin_changed)
+		self._build_length_control(bar)
 		self.mkbtn(bar, "Queue all enabled", self.enqueue_all,
 				   primary=True).pack(side="left", padx=(12, 0))
 		self.batch_btn = self.mkbtn(bar, "Run batch", self.run_batch)
@@ -1317,6 +1320,66 @@ class App(tk.Tk):
 		self.project_lbl = tk.Label(bar, text=launch.CONFIG["name"], bg=PANEL,
 									fg=FAINT, font=self.F(8))
 		self.project_lbl.pack(side="right", padx=(0, 10))
+
+	def _build_length_control(self, bar):
+		"""Global length slider: 0 inherits each music/video workflow's own
+		length, >0 redefines it for every audio and video graph queued."""
+		tk.Label(bar, text="length", bg=PANEL, fg=DIM,
+				 font=self.F(9)).pack(side="left", padx=(10, 0))
+		self.length_var = tk.IntVar(value=self._length_setting())
+		self.length_scale = tk.Scale(
+			bar, from_=0, to=600, orient="horizontal", resolution=1,
+			showvalue=False, length=150, width=12, variable=self.length_var,
+			command=self._length_moved, bg=PANEL, fg=FG, troughcolor=BTN,
+			activebackground=ACCENT, highlightthickness=0, bd=0,
+			sliderrelief="flat")
+		self.length_scale.pack(side="left", padx=(4, 0))
+		self.length_lbl = tk.Label(bar, width=11, anchor="w", bg=PANEL, fg=FG,
+								   font=self.F(9))
+		self.length_lbl.pack(side="left", padx=(4, 0))
+		self.length_scale.bind("<ButtonRelease-1>", lambda e: self._save_length())
+		self.length_scale.bind("<KeyRelease>", lambda e: self._save_length())
+		Tooltip(self.length_scale,
+				"0 = inherit: each music/video workflow keeps its own length.\n"
+				"> 0 = redefine it in seconds for every audio and video workflow\n"
+				"queued (Stable Audio up to 380 s, ACE and YuE2 up to 600 s, video 1-15 s).\n"
+				"Image workflows ignore it. Per-prompt pack durations are overridden.")
+		self._update_length_label()
+
+	def _length_setting(self):
+		try:
+			return max(0, min(600, int(float(self.cfg("length") or 0))))
+		except (TypeError, ValueError):
+			return 0
+
+	def _length_arg(self):
+		try:
+			return launch.core.normalize_length(self.cfg("length"))
+		except ValueError:
+			return None
+
+	def _update_length_label(self):
+		value = self._length_setting()
+		self.length_lbl.configure(text="inherit" if not value else f"{value} s")
+
+	def _length_moved(self, _value=None):
+		"""Drag or arrow key: update the label now, persist once it settles."""
+		value = max(0, min(600, int(self.length_var.get() or 0)))
+		self.st.setdefault("app", {})["length"] = value
+		self._update_length_label()
+		if self._length_save_job:
+			self.after_cancel(self._length_save_job)
+		self._length_save_job = self.after(400, self._save_length)
+
+	def _save_length(self):
+		self._length_save_job = None
+		self.st.setdefault("app", {})["length"] = self._length_setting()
+		self.save_state_now()
+
+	def _sync_length_control(self):
+		"""Reflect the saved length (after a project switch reloads state)."""
+		self.length_var.set(self._length_setting())
+		self._update_length_label()
 
 	def _build_body(self):
 		side_wrap = tk.Frame(self, bg=PANEL, width=300)
@@ -1990,6 +2053,7 @@ class App(tk.Tk):
 				return None
 		return SimpleNamespace(
 			steps=num(int), cfg=num(float),
+			length=self._length_arg(),
 			negative=str(self.cfg("negative")),
 			no_slg=not bool(self.cfg("slg")),
 		)
@@ -2462,6 +2526,7 @@ class App(tk.Tk):
 		for key, value in DEFAULTS.items():
 			self.st["app"].setdefault(key, value)
 		self.spin_var.set(int(self.cfg("variations")))
+		self._sync_length_control()
 		self.server_ok = None
 		self.update_server_label()
 		self.queue_lbl.configure(text="queue -")

@@ -497,6 +497,103 @@ def apply_override(workflow, spec):
 	workflow[node_id]['inputs'][name] = value
 
 
+# ------------------------------------------------------------------ length
+#
+# One global length in seconds, bound per workflow to that graph's own control.
+# 0 (or no value) inherits the workflow's own length; >0 redefines it. Each
+# graph is found by its structure, never by node id, and the range is the one
+# its model accepts. Image graphs have no length control and ignore it.
+
+LENGTH_LIMITS = {
+	'stable-audio': (0, 380),        # Stable Audio: EmptyLatentAudio.seconds (pack limit)
+	'ace-music-flash': (0, 600),     # ACE Music Flash: duration primitive (skill: up to 600 s)
+	'yue2': (0, 600),                # YuE2: max_duration, the latent length (ceiling, not promise)
+	'video': (1, 15),                # MiniMax H3 video: seconds primitive -> frame grid
+}
+
+
+def normalize_length(value):
+	"""A --length / app setting as seconds, or None to inherit the workflow.
+
+	Blank, missing and 0 mean inherit. Anything else must be a finite
+	positive number; the per-workflow range is checked when it is applied.
+	"""
+	if value is None or value == '' or isinstance(value, bool):
+		return None
+	try:
+		seconds = float(value)
+	except (TypeError, ValueError):
+		raise ValueError(f'length must be a number of seconds, not {value!r}')
+	if seconds != seconds or seconds in (float('inf'), float('-inf')) or seconds < 0:
+		raise ValueError(f'length must be 0 (inherit) or a positive number, not {value!r}')
+	return seconds or None
+
+
+def _seconds_source(graph, link, depth=6):
+	"""Walk back from a link to the PrimitiveFloat that holds the seconds value."""
+	if depth == 0 or not isinstance(link, list) or len(link) != 2:
+		return None
+	node = graph.get(str(link[0]))
+	if not node:
+		return None
+	inputs = node.get('inputs', {})
+	if node.get('class_type') == 'PrimitiveFloat' and 'value' in inputs \
+			and not isinstance(inputs['value'], list):
+		return inputs
+	for name in ('values.a', 'a'):   # a ComfyMathExpression between the two
+		found = _seconds_source(graph, inputs.get(name), depth - 1)
+		if found is not None:
+			return found
+	return None
+
+
+def length_binding(graph):
+	"""(inputs, key, kind) holding this graph's own length, or None.
+
+	kind selects the range in LENGTH_LIMITS. Music graphs are read through
+	music.py's bindings; a video graph's `length` must be wired from a seconds
+	primitive, since a literal frame count cannot be read as seconds here.
+	"""
+	kind = music.adapter(graph)
+	if kind == 'stable-audio':
+		_positive, latent, _sampler, _loader, _encoder = music.stable_bindings(graph)
+		return latent, 'seconds', kind
+	if kind == 'ace-music-flash':
+		source = music.duration_binding(graph)
+		return (source, 'value', kind) if source is not None else None
+	if kind == 'yue2':
+		nodes = nodes_of(graph, 'YuE2GenerateMusic')
+		return (nodes[0][1]['inputs'], 'max_duration', kind) if len(nodes) == 1 else None
+	if workflow_media(graph) == 'video':
+		for node in graph.values():
+			source = _seconds_source(graph, node.get('inputs', {}).get('length'))
+			if source is not None:
+				return source, 'value', 'video'
+	return None
+
+
+def apply_length(graph, seconds, label='workflow'):
+	"""Set the graph's own length control to `seconds`; None or 0 inherits.
+
+	Refuses loudly when the graph has no length control or the value is out
+	of range for it, so a batch never silently queues the wrong length.
+	"""
+	if not seconds:
+		return
+	found = length_binding(graph)
+	if found is None:
+		raise SystemExit(f'{label} has no length control; --length needs an audio '
+			'or video workflow whose length is wired from a seconds value')
+	inputs, key, kind = found
+	old = inputs.get(key)
+	value = round(seconds) if isinstance(old, int) and not isinstance(old, bool) else float(seconds)
+	low, high = LENGTH_LIMITS[kind]
+	if not low < value <= high:
+		raise SystemExit(f'length {seconds:g} s is outside the {kind} range '
+			f'({low}-{high} s) for {label}')
+	inputs[key] = value
+
+
 def build(workflow_path, job, args):
 	"""Load the template and patch one job into it."""
 	return patch_graph(json.loads(Path(workflow_path).read_text(encoding='utf-8')), job, args)
@@ -547,6 +644,9 @@ def patch_audio(workflow, job, args):
 		for key in ('steps', 'cfg'):
 			if getattr(args, key) is not None:
 				one_node(workflow, 'KSampler')['inputs'][key] = getattr(args, key)
+	# the global length wins over a pack's own seconds/duration: it is the
+	# explicit choice made for this run
+	apply_length(workflow, getattr(args, 'length', None), job.get('workflow', 'audio workflow'))
 	for saver in music.save_nodes(workflow):
 		saver['inputs']['filename_prefix'] = (
 			f'{args.prefix}/{job["type"]}/{job["workflow"]}/'
@@ -571,6 +671,8 @@ def patch_graph(template, job, args):
 			node['inputs'][key] = job['seed']
 	if video and (args.steps is not None or args.cfg is not None):
 		raise SystemExit('video uses ManualSigmas/BasicGuider; use --set for sampler overrides')
+	if video:
+		apply_length(workflow, getattr(args, 'length', None), job.get('workflow', 'video workflow'))
 	for key, value in (('steps', args.steps), ('cfg', args.cfg)):
 		if value is None:
 			continue
@@ -961,6 +1063,13 @@ def queue(server, jobs, args, client_id):
 	return manifest, queued
 
 
+def parse_length(text):
+	try:
+		return normalize_length(text)
+	except ValueError as err:
+		raise argparse.ArgumentTypeError(str(err))
+
+
 def parse_size(text):
 	match = re.fullmatch(r'\s*(\d+)\s*[x×]\s*(\d+)\s*', text)
 	if not match:
@@ -1038,6 +1147,9 @@ def main(argv=None):
 	parser.add_argument('--megapixels', type=float, default=None)
 	parser.add_argument('--size', type=parse_size, default=None,
 		help='exact WxH, bypassing the ResolutionSelector (e.g. 1536x1024)')
+	parser.add_argument('--length', type=parse_length, default=None, metavar='SECONDS',
+		help='audio/video length in seconds; 0 or omitted inherits each workflow\'s own '
+			'(ACE/YuE2/Stable Audio duration, MiniMax video seconds); image graphs ignore it')
 	parser.add_argument('--negative', default=None, help='replace the negative prompt text')
 	parser.add_argument('--no-refine', action='store_true',
 		help='send the caption verbatim, skipping the graph\'s prompt refiner')
@@ -1144,6 +1256,8 @@ def main(argv=None):
 		dimensions = f' · {args.aspect} · {args.megapixels} MP'
 		if args.size is not None:
 			dimensions += f' · {args.size[0]}x{args.size[1]}'
+	if getattr(args, 'length', None):
+		dimensions += f' · {args.length:g} s'
 	print(f'{len(jobs)} job(s): {used}{dimensions}{" · dry run" if args.dry_run else ""}')
 	try:
 		manifest, queued = queue(args.server, jobs, args, uuid.uuid4().hex)

@@ -721,7 +721,8 @@ def compatible(template, job):
 def patch_workflow(template, job, seed, args, workflow=None):
 	settings = SimpleNamespace(steps=args.steps, cfg=args.cfg,
 		negative=None if job.get('media') == 'audio' else args.negative or None, no_refine=True, size=None, aspect=None,
-		megapixels=None, prefix=CONFIG.get('prefix', 'renders'), set=[])
+		megapixels=None, prefix=CONFIG.get('prefix', 'renders'), set=[],
+		length=getattr(args, 'length', None))
 	caption = caption_for(job, workflow)
 	if caption is None:
 		raise SystemExit(f'no caption for workflow {workflow}')
@@ -772,6 +773,7 @@ def main():
 		overrides = [] if nid is None else [f"{nid}.{name}={str(app.get('slg', True)).lower()}"]
 		args = SimpleNamespace(steps=int(app['steps']) if app.get('steps') else None,
 			cfg=float(app['cfg']) if app.get('cfg') else None,
+			length=core.normalize_length(app.get('length')),
 			negative=app.get('negative') or None, no_refine=True,
 			size=None, aspect=None, megapixels=None, prefix=CONFIG.get('prefix', 'renders'),
 			set=overrides, force=options.force, dry_run=options.dry_run,
