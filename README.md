@@ -137,14 +137,15 @@ A short part of a stem picks the plainest match: `--workflow moss` is the SFT
 graph, not the Base or seamless one, and `--workflow z_image` is the plain
 turbo graph, not the variant that needs extra nodes.
 
-Every job also carries `extra_data.extra_pnginfo.workflow`: a *valid empty
-graph* (`version`, `nodes: []`, `links: []`) plus `workflow_name` and `id`.
-Queue Manager reads the two names and crashes ComfyUI's prompt worker without
-them; the web UI "load workflow" button replays the object in
-`app.loadGraphData`, and an object with no `nodes` list throws the
-`Loading aborted due to error reloading workflow data` / `TypeError: e is not
-iterable` dialog. Keeping both audiences happy is why the skeleton is a graph
-and not just a name.
+Jobs carry Queue Manager labels in `extra_data.queue_manager` (`name` and
+`workflow_id`), not an empty `extra_pnginfo.workflow`. ComfyUI can therefore
+reopen newly generated files from their embedded API prompt instead of loading
+an empty canvas. This requires a recent Queue Manager version that supports API
+jobs without editor workflow metadata; older versions may crash the prompt
+worker and should be updated. Files generated before this change still contain
+the empty workflow metadata and need to be regenerated to use this fix. The
+native ComfyUI queue's load-workflow action may require editor workflow metadata;
+Queue Manager's current load action supports API prompts.
 
 ## CLI reference (comfy_queue.py)
 

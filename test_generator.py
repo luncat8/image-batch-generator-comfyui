@@ -92,21 +92,16 @@ class GeneratorTests(unittest.TestCase):
 		self.assertTrue(any(job['situation'] == 'video' and 'image_' in job['workflow'] for job in jobs))
 		self.assertTrue(any(job['situation'] != 'video' and 'video' in job['workflow'] for job in jobs))
 
-	def test_extra_data_embeds_a_loadable_skeleton_workflow(self):
-		# ComfyUI's frontend replays extra_pnginfo.workflow in app.loadGraphData;
-		# a bare {workflow_name, id} throws there ("e is not iterable").
+	def test_extra_data_labels_queue_jobs_without_masking_prompt(self):
 		job = dict(target='fabric/linen.png', workflow='image_moss_image_t2i',
 			situation='fabric')
-		args = settings(no_extra_data=False)
-		workflow = core.job_extra_data(job, args)['extra_pnginfo']['workflow']
-		for key in ('version', 'nodes', 'links', 'groups', 'workflow_name', 'id'):
-			self.assertIn(key, workflow)
-		self.assertIsInstance(workflow['nodes'], list)
-		self.assertIsInstance(workflow['links'], list)
-		self.assertEqual(workflow['version'], 0.4)
-		self.assertEqual(workflow['workflow_name'],
-			'test · image_moss_image_t2i · fabric/linen')
-		json.dumps(workflow)   # travels inside the POST body
+		data = core.job_extra_data(job, settings(no_extra_data=False))
+		self.assertEqual(data, {'queue_manager': {
+			'name': 'test · image_moss_image_t2i · fabric/linen',
+			'workflow_id': 'image_moss_image_t2i-linen',
+		}})
+		self.assertNotIn('extra_pnginfo', data)
+		json.dumps(data)
 		self.assertIsNone(core.job_extra_data(job, settings(no_extra_data=True)))
 
 	def test_seed_and_expander_slots_across_the_new_graphs(self):
@@ -1303,7 +1298,8 @@ if (typeof module !== 'undefined' && module.exports) {
 							'--out', str(root), '--manifest', str(root / 'manifest.json')])
 					self.assertEqual(result, 0)
 					self.assertEqual(len(list((root / situation).iterdir())), count)
-				self.assertTrue(all('extra_pnginfo' in r['extra_data'] for r in requests))
+				self.assertTrue(all('queue_manager' in r['extra_data'] and
+					'extra_pnginfo' not in r['extra_data'] and r['prompt'] for r in requests))
 				pack = root / 'samples.json'
 				pack.write_text(json.dumps({'samples': [dict(genre_id='blues',
 					sample_id='fixture', style='Test style', lyrics='[Verse]\nTest line')]}))

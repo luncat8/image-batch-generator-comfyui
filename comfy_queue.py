@@ -638,50 +638,22 @@ def request(url, payload=None, timeout=60):
 			'start ComfyUI or pass --server http://host:port')
 
 
-def embedded_workflow(job, args):
-	"""The empty editor-graph skeleton embedded as the job's extra_pnginfo.
-
-	ComfyUI's frontend replays this object as a workflow: the queue list's
-	"load workflow" button and reopening an output image both hand it to
-	`app.loadGraphData`. It is never in the ComfyUI editor format, so a bare
-	`{workflow_name, id}` makes the loader throw - in current builds it dies in
-	`buildSubgraphExecutionPaths` iterating the missing `nodes` list, and the
-	dialog shows `Loading aborted due to error reloading workflow data` with
-	`TypeError: e is not iterable` (older builds fail the same way on a PNG
-	drop). Ship the smallest valid graph instead: version, empty node and link
-	lists, empty groups, plus the two keys Queue Manager displays.
-	"""
-	prefix = getattr(args, 'prefix', None) or 'renders'
-	stem = Path(job['target']).stem
-	site = re.sub(r'[^A-Za-z0-9_.-]+', '-', stem).strip('-') or 'job'
-	return {
-		'workflow_name': f'{prefix} · {job["workflow"]} · {job["situation"]}/{stem}',
-		'id': f'{job["workflow"]}-{site}',
-		'version': 0.4,
-		'nodes': [],
-		'links': [],
-		'groups': [],
-		'config': {},
-		'extra': {'ds': {'scale': 1, 'offset': [0, 0]}},
-		'last_node_id': 0,
-		'last_link_id': 0,
-	}
-
-
 def job_extra_data(job, args):
-	"""The metadata the web UI attaches to a prompt, which queue nodes read.
+	"""Label API jobs for current Queue Manager without embedding an empty graph.
 
-	Queue Manager dereferences
-	extra_data.extra_pnginfo.workflow.workflow_name (and `id`) for every
-	dequeued item, so an API job without them raises KeyError inside the prompt
-	worker and aborts ComfyUI. `workflow_name` is what its queue list shows per
-	job, `id` groups the runs of one template (recent versions also report it as
-	workflow_id). The embedded workflow must stay a valid graph - see
-	`embedded_workflow` for what a stripped object does to the frontend.
+	ComfyUI saves extra_pnginfo.workflow in output files and prefers it over
+	the executable prompt when reopening them. An empty graph would therefore
+	mask the prompt and open an empty canvas.
 	"""
 	if args.no_extra_data:
 		return None
-	return {'extra_pnginfo': {'workflow': embedded_workflow(job, args)}}
+	prefix = getattr(args, 'prefix', None) or 'renders'
+	stem = Path(job['target']).stem
+	site = re.sub(r'[^A-Za-z0-9_.-]+', '-', stem).strip('-') or 'job'
+	return {'queue_manager': {
+		'name': f'{prefix} · {job["workflow"]} · {job["situation"]}/{stem}',
+		'workflow_id': f'{job["workflow"]}-{site}',
+	}}
 
 
 def queue_job(server, workflow, client_id, extra_data):
@@ -888,8 +860,8 @@ def collect(server, manifest, timeout, only_targets=None):
 				raise ComfyError(f'{err}\n\nComfyUI stopped answering while jobs were '
 					'pending. If its log ends with KeyError: \'extra_pnginfo\' inside '
 					'a prompt_worker thread, an old Queue Manager build crashed on a job '
-					'without extra_data. This script sends it by default, so check that '
-					'--no-extra-data is not set, restart ComfyUI and run --collect again.')
+					'without workflow metadata. Update Queue Manager to a version that '
+					'supports API jobs, restart ComfyUI and run --collect again.')
 			if not entry:
 				continue
 			job = next(j for j in pending if j['prompt_id'] == prompt_id)
@@ -1073,7 +1045,7 @@ def main(argv=None):
 		help='output directory (default: the project\'s output)')
 	parser.add_argument('--force', action='store_true', help='redo captions that already have art')
 	parser.add_argument('--no-extra-data', action='store_true',
-		help='omit extra_data.extra_pnginfo; only for servers without a queue custom node')
+		help='omit Queue Manager job naming metadata')
 	parser.add_argument('--dry-run', action='store_true', help='print the jobs, queue nothing')
 	parser.add_argument('--dump', default=None, metavar='DIR',
 		help='write each patched workflow to DIR for inspection')
