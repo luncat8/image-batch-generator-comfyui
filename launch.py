@@ -517,6 +517,8 @@ def reorder_prompt(path, target, delta):
 def workflow_adapter(stem):
 	if 'stable_audio' in stem:
 		return 'stable-audio'
+	if 'ace_music_flash' in stem:
+		return 'ace-music-flash'
 	if 'yue2' in stem:
 		return 'yue2'
 	return None
@@ -566,7 +568,7 @@ def audio_owners(jobs):
 	for key, job in jobs.items():
 		if job.get('media') != 'audio':
 			continue
-		adapters = tuple(job.get('model_prompts', {})) or ('stable-audio', 'yue2')
+		adapters = tuple(job.get('model_prompts', {})) or ('stable-audio', 'yue2', 'ace-music-flash')
 		for adapter in adapters:
 			owners[(adapter, job['type'], job['sample_id'])] = key
 	return owners
@@ -584,7 +586,7 @@ def caption_for(job, workflow):
 		adapter = workflow_adapter(workflow)
 		prompt = job['model_prompts'].get(adapter)
 		if prompt:
-			text = prompt.get('text') or prompt.get('style')
+			text = prompt.get('text') or prompt.get('style') or prompt.get('caption')
 	if not text and workflow in job.get('workflow_prompts', {}):
 		text = job['workflow_prompts'][workflow]
 	if not text:
@@ -595,7 +597,7 @@ def caption_for(job, workflow):
 			if value and value.strip()), None)
 	if not text and job.get('model_prompts'):
 		for prompt in job['model_prompts'].values():
-			text = prompt.get('text') or prompt.get('style')
+			text = prompt.get('text') or prompt.get('style') or prompt.get('caption')
 			if text and text.strip():
 				break
 	if not text:
@@ -620,7 +622,7 @@ def parse_prompts(path):
 				slug=slug, filename=target.name, caption=text)
 			if item.get('media') == 'audio' and item.get('genre_id'):
 				model = item['adapter']
-				prompt = {key: item[key] for key in ('text', 'style', 'lyrics', 'seconds', 'steps') if key in item}
+				prompt = {key: item[key] for key in ('text', 'style', 'caption', 'lyrics', 'seconds', 'duration', 'steps') if key in item}
 				key = (item['genre_id'], item.get('type'), item['sample_id'])
 				if key not in audio_groups:
 					job['model_prompts'] = {model: prompt}
@@ -636,7 +638,7 @@ def parse_prompts(path):
 		job['selected_adapter'] = 'stable-audio' if 'stable-audio' in available else next(iter(available))
 		job.update(available[job['selected_adapter']])
 		selected_prompt = available[job['selected_adapter']]
-		job['caption'] = selected_prompt.get('text') or selected_prompt.get('style') or ''
+		job['caption'] = selected_prompt.get('text') or selected_prompt.get('style') or selected_prompt.get('caption') or ''
 	return jobs
 
 

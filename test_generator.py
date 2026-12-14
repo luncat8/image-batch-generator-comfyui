@@ -28,6 +28,7 @@ ARC_PROJECT = HERE / 'projects' / 'arc-steam.json'
 GRAVITY_PROJECT = HERE / 'projects' / 'gravity.json'
 STABLE_WF = HERE / 'workflows' / 'audio_stable_audio_3_medium_api.json'
 AUDIO_WF = HERE / 'workflows' / 'audio_yue2_text2music_api.json'
+ACE_WF = HERE / 'workflows' / 'audio_ace_music_flash_api.json'
 VIDEO_WF = HERE / 'workflows' / 'video_minimax_pika_h3_flex_t2v_api.json'
 
 
@@ -493,9 +494,13 @@ class GeneratorTests(unittest.TestCase):
 
 	def test_proposed_workflow_names_unions_a_file(self):
 		wfs = [Path('audio_stable_audio_3_medium_api.json'),
-			Path('audio_yue2_text2music_api.json'), Path('image_moss_image_t2i.json')]
+			Path('audio_yue2_text2music_api.json'), Path('audio_ace_music_flash_api.json'),
+			Path('image_moss_image_t2i.json')]
 		stable = {'adapter': 'stable-audio', 'media': 'audio'}
 		yue = {'adapter': 'yue2', 'media': 'audio'}
+		ace = {'adapter': 'ace-music-flash', 'media': 'audio'}
+		self.assertEqual(launch.proposed_workflow_names([ace], wfs),
+			['audio_ace_music_flash_api.json'])
 		self.assertEqual(launch.proposed_workflow_names([stable], wfs),
 			['audio_stable_audio_3_medium_api.json'])
 		self.assertEqual(launch.proposed_workflow_names([stable, yue], wfs),
@@ -509,13 +514,17 @@ class GeneratorTests(unittest.TestCase):
 			'model_prompts': {'stable-audio': {'text': 'x'}}}
 		yue = {'media': 'audio', 'type': 'blues', 'sample_id': 'main',
 			'model_prompts': {'yue2': {'style': 'y'}}}
+		ace = {'media': 'audio', 'type': 'blues', 'sample_id': 'main',
+			'model_prompts': {'ace-music-flash': {'caption': 'z'}}}
 		cue = {'media': 'audio', 'type': 'launch', 'sample_id': 'impact',
 			'adapter': 'stable-audio'}
-		owners = launch.audio_owners({'s': stable, 'y': yue, 'c': cue})
+		owners = launch.audio_owners({'s': stable, 'y': yue, 'a': ace, 'c': cue})
 		self.assertEqual(owners[('stable-audio', 'blues', 'main')], 's')
 		self.assertEqual(owners[('yue2', 'blues', 'main')], 'y')
+		self.assertEqual(owners[('ace-music-flash', 'blues', 'main')], 'a')
 		self.assertEqual(owners[('stable-audio', 'launch', 'impact')], 'c')
 		self.assertEqual(owners[('yue2', 'launch', 'impact')], 'c')
+		self.assertEqual(owners[('ace-music-flash', 'launch', 'impact')], 'c')
 
 	def test_prompt_templates_append_edit_and_reorder(self):
 		templates = launch.prompt_templates()
@@ -650,6 +659,17 @@ class GeneratorTests(unittest.TestCase):
 		flat_yue, = core.music.read_pack([{'genre_id': 'blues', 'style': 'flat YuE'}])
 		self.assertEqual((flat_stable['adapter'], flat_stable['steps']), ('stable-audio', 8))
 		self.assertEqual((flat_yue['adapter'], flat_yue['sample_id']), ('yue2', 'main'))
+		flat_ace, = core.music.read_pack([{'genre_id': 'blues', 'caption': 'flat ACE',
+			'duration': 90}])
+		self.assertEqual((flat_ace['adapter'], flat_ace['caption'], flat_ace['duration']),
+			('ace-music-flash', 'flat ACE', 90))
+		with tempfile.TemporaryDirectory() as ace_tmp:
+			ace_path = Path(ace_tmp) / 'ace prompts.js'
+			ace_path.write_text("const aceMusicFlashPrompts = [{genre_id: 'blues', sample_id: 'main', "
+				"caption: 'ACE from JS', lyrics: '[Verse]\\nla', seconds: 45}];", encoding='utf-8')
+			ace_item, = core.music.read_pack(prompt_js.read(ace_path))
+			self.assertEqual((ace_item['adapter'], ace_item['text'], ace_item['duration']),
+				('ace-music-flash', 'ACE from JS', 45))
 
 	def test_js_prompt_pack_accepts_guarded_commonjs_export(self):
 		import prompt_js
@@ -708,6 +728,9 @@ class GeneratorTests(unittest.TestCase):
 	def test_music_pack_rejects_bad_rows(self):
 		bad_packs = [
 			{'list': [{'genre_id': 'blues', 'yue2': {'lyrics': ''}}]},
+			{'list': [{'genre_id': 'blues', 'ace': {'lyrics': ''}}]},
+			{'list': [{'genre_id': 'blues', 'ace': {'caption': 'x', 'duration': 601}}]},
+			{'list': [{'genre_id': 'blues', 'ace': {'caption': 'x' * 4097}}]},
 			{'list': [{'genre_id': 'blues', 'stable': {'text': 'x', 'seconds': 0}}]},
 			{'list': [{'genre_id': 'Blues', 'yue2': {'style': 'x'}}]},
 			{'list': [{'genre_id': 'blues', 'sample_id': 'main', 'yue2': {'style': 'x'}},
@@ -722,10 +745,16 @@ class GeneratorTests(unittest.TestCase):
 
 	def test_audio_prompts_cross_supported_models(self):
 		stable = json.loads(STABLE_WF.read_text(encoding='utf-8'))
+		ace = json.loads(ACE_WF.read_text(encoding='utf-8'))
 		music_item = dict(media='audio', adapter='yue2', situation='music', type='blues')
 		cue_item = dict(media='audio', adapter='stable-audio', situation='sound', type='launch')
+		ace_item = dict(media='audio', adapter='ace-music-flash', situation='music', type='blues')
 		self.assertTrue(core.music.supports(stable, music_item))
 		self.assertTrue(core.music.supports(stable, cue_item))
+		self.assertEqual(core.music.adapter(ace), 'ace-music-flash')
+		self.assertTrue(core.music.supports(ace, music_item))
+		self.assertTrue(core.music.supports(ace, cue_item))
+		self.assertTrue(core.music.supports(ace, ace_item))
 
 	def test_seed_matches_across_music_models(self):
 		import prompt_js
@@ -739,13 +768,60 @@ class GeneratorTests(unittest.TestCase):
 			args = settings(seed=4100, variants=2, out=tmp)
 			stable_jobs = core.make_jobs(items, args, ['audio_stable_audio_3_medium_api'])
 			yue_jobs = core.make_jobs(items, args, ['audio_yue2_text2music_api'])
+			ace_jobs = core.make_jobs(items, args, ['audio_ace_music_flash_api'])
 		self.assertEqual([job['seed'] for job in stable_jobs], [4100, 4101])
 		self.assertEqual([job['seed'] for job in yue_jobs], [4100, 4101])
 		self.assertNotEqual([job['target'] for job in stable_jobs], [job['target'] for job in yue_jobs])
+		self.assertEqual([job['seed'] for job in ace_jobs], [4100, 4101])
+		self.assertNotEqual([job['target'] for job in ace_jobs], [job['target'] for job in yue_jobs])
+		ace_graph = core.build(ACE_WF, ace_jobs[0], args)
+		self.assertEqual(ace_graph['2']['inputs']['value'], 'Stable prompt')
 		stable_graph = core.build(STABLE_WF, stable_jobs[0], args)
 		metadata = core.music.provenance(stable_graph, stable_jobs[0])
 		self.assertEqual(metadata['genre_id'], 'blues')
 		self.assertNotIn('cue', metadata)
+
+	def test_ace_bindings_patch_and_provenance(self):
+		template = json.loads(ACE_WF.read_text(encoding='utf-8'))
+		self.assertEqual(core.music.adapter(template), 'ace-music-flash')
+		self.assertEqual(template['2']['inputs']['value'], '##prompt')
+		self.assertEqual(template['3']['inputs']['value'], '')
+		self.assertEqual(template['4']['inputs']['value'], 120)
+		self.assertEqual(template['5']['inputs']['seed'], 0)
+		pack = {'list': [{'genre_id': 'blues', 'sample_id': 'main',
+			'ace': {'caption': 'Delta blues, solo guitar', 'lyrics': '[Verse]\nOne line',
+			'duration': 180}}]}
+		items = core.music.read_pack(pack)
+		ace_item, = items
+		self.assertEqual((ace_item['adapter'], ace_item['caption'], ace_item['duration']),
+			('ace-music-flash', 'Delta blues, solo guitar', 180))
+		args = settings(seed=4100, out='/tmp/ace-generator-test')
+		job, = core.make_jobs(items, args, ['audio_ace_music_flash_api'])
+		before = json.dumps(template)
+		graph = core.patch_graph(template, job, args)
+		self.assertEqual(json.dumps(template), before)
+		caption, lyrics, seed, loader = core.music.bindings(graph)
+		self.assertEqual((caption['value'], lyrics['value'], seed['seed']),
+			('Delta blues, solo guitar', '[Verse]\nOne line', 4100))
+		self.assertEqual(loader['ckpt_name'], 'ace_music_v1_flash_int8_convrot.safetensors')
+		self.assertEqual(core.music.duration_binding(graph)['value'], 180)
+		self.assertEqual(graph['10']['inputs']['steps'], 15)
+		self.assertEqual(graph['13']['inputs']['filename_prefix'],
+			'test/blues/audio_ace_music_flash_api/main/take-1')
+		self.assertNotIn('##prompt', json.dumps(graph))
+		meta = core.music.provenance(graph, job)
+		self.assertEqual((meta['checkpoint'], meta['caption'], meta['duration'], meta['seed']),
+			('ace_music_v1_flash_int8_convrot.safetensors', 'Delta blues, solo guitar', 180, 4100))
+		self.assertEqual((meta['genre_id'], meta['sample_id'], meta['take']), ('blues', 'main', 1))
+		# a YuE2-only pack crosses over: style becomes the caption and the
+		# graph's own 120 s duration stands (no ace duration was authored)
+		cross = core.music.read_pack({'samples': [dict(genre_id='jazz', sample_id='main',
+			style='Cool jazz', lyrics='')]})
+		cross_job, = core.make_jobs(cross, args, ['audio_ace_music_flash_api'])
+		cross_graph = core.build(ACE_WF, cross_job, args)
+		caption, lyrics, _, _ = core.music.bindings(cross_graph)
+		self.assertEqual((caption['value'], lyrics['value']), ('Cool jazz', ''))
+		self.assertEqual(core.music.duration_binding(cross_graph)['value'], 120)
 
 	def test_music_tree_checkout_autodetect(self):
 		import prompt_js
@@ -916,21 +992,23 @@ if (typeof module !== 'undefined' && module.exports) {
 			changed = settings(out=directory, variants=2, set=['33:15.ckpt_name="other/model.safetensors"'])
 			jobs = core.make_jobs(items, base, list(core.WORKFLOWS))
 			other = core.make_jobs(items, changed, [AUDIO_WF.stem])
-			self.assertEqual(len(jobs), 4)
+			self.assertEqual(len(jobs), 6)
+			self.assertEqual([job['workflow'] for job in jobs],
+				[ACE_WF.stem] * 2 + [STABLE_WF.stem] * 2 + [AUDIO_WF.stem] * 2)
 			self.assertEqual([job['seed'] for job in jobs[:2]], [42, 43])
 			self.assertNotEqual(jobs[0]['workflow'], jobs[2]['workflow'])
 			self.assertEqual([job['seed'] for job in other], [42, 43])
 			self.assertTrue(all(a['target'] != b['target'] for a, b in zip(jobs, other)))
 			template = json.loads(AUDIO_WF.read_text())
 			before = json.dumps(template)
-			graph = core.patch_graph(template, jobs[0], base)
+			graph = core.patch_graph(template, jobs[4], base)
 			self.assertEqual(json.dumps(template), before)
 			self.assertEqual(graph['33:36']['inputs']['value'], 'Test style')
 			self.assertEqual(graph['33:37']['inputs']['value'], lyrics)
 			self.assertEqual(graph['33:34']['inputs']['seed'], 42)
 			for nid in ('33:8', '33:24', '33:25'):
 				self.assertEqual(graph[nid]['inputs']['seed'], ['33:34', 0])
-			self.assertEqual(core.music.provenance(graph, jobs[0])['checkpoint'],
+			self.assertEqual(core.music.provenance(graph, jobs[4])['checkpoint'],
 				'yue2_3b_int8_convrot.safetensors')
 			pack.write_text(json.dumps({'samples': [dict(genre_id='../bad', sample_id='x', style='x')]}))
 			with self.assertRaisesRegex(SystemExit, 'lowercase slugs'):
@@ -944,13 +1022,15 @@ if (typeof module !== 'undefined' && module.exports) {
 			items = core.read_prompts(pack)
 			args = settings(out=directory, variants=2, seed=None)
 			jobs = core.make_jobs(items, args, list(core.WORKFLOWS), auto_default=STABLE_WF.stem)
-			self.assertEqual(len(jobs), 8)
-			self.assertEqual([job['workflow'] for job in jobs[:4]], [STABLE_WF.stem] * 4)
-			self.assertEqual([job['workflow'] for job in jobs[4:]], [AUDIO_WF.stem] * 4)
-			self.assertEqual([job['seed'] for job in jobs[:4]], [4100, 4101, 4200, 4201])
+			self.assertEqual(len(jobs), 12)
+			self.assertEqual([job['workflow'] for job in jobs[:4]], [ACE_WF.stem] * 4)
+			self.assertEqual([job['workflow'] for job in jobs[4:8]], [STABLE_WF.stem] * 4)
+			self.assertEqual([job['workflow'] for job in jobs[8:]], [AUDIO_WF.stem] * 4)
+			self.assertEqual([job['seed'] for job in jobs[:4]], [None] * 4)
+			self.assertEqual([job['seed'] for job in jobs[4:8]], [4100, 4101, 4200, 4201])
 			selected = core.select(items, 'launch', 'both')
-			self.assertEqual(core.make_jobs(selected, args, [STABLE_WF.stem]), jobs[2:4])
-			job = jobs[2]
+			self.assertEqual(core.make_jobs(selected, args, [STABLE_WF.stem]), jobs[6:8])
+			job = jobs[6]
 			graph = core.build(STABLE_WF, job, args)
 			self.assertEqual(graph['6']['inputs']['text'], 'Impact')
 			self.assertEqual(graph['7']['inputs']['text'], '')
@@ -965,7 +1045,8 @@ if (typeof module !== 'undefined' && module.exports) {
 	def test_gallery_combines_model_specific_music_prompts(self):
 		pack = {'list': [{'genre_id': 'blues', 'sample_id': 'main',
 			'stable': {'text': 'Stable narrative', 'seconds': 30, 'steps': 8},
-			'yue2': {'style': 'YuE tags', 'lyrics': ''}}]}
+			'yue2': {'style': 'YuE tags', 'lyrics': ''},
+			'ace': {'caption': 'ACE caption', 'lyrics': '[Verse]\nla', 'duration': 180}}]}
 		with tempfile.TemporaryDirectory() as directory:
 			path = Path(directory) / 'prompts.json'
 			path.write_text(json.dumps(pack), encoding='utf-8')
@@ -974,6 +1055,7 @@ if (typeof module !== 'undefined' && module.exports) {
 		self.assertEqual(card['selected_adapter'], 'stable-audio')
 		self.assertEqual(launch.caption_for(card, STABLE_WF.stem), 'Stable narrative')
 		self.assertEqual(launch.caption_for(card, AUDIO_WF.stem), 'YuE tags')
+		self.assertEqual(launch.caption_for(card, ACE_WF.stem), 'ACE caption')
 		stable_graph = launch.patch_workflow(json.loads(STABLE_WF.read_text()), card, 4100,
 			settings(no_slg=True), STABLE_WF.stem)
 		positive, *_ = core.music.stable_bindings(stable_graph)
@@ -987,9 +1069,13 @@ if (typeof module !== 'undefined' && module.exports) {
 			settings(no_slg=True), AUDIO_WF.stem)
 		self.assertEqual((graph['33:36']['inputs']['value'], graph['33:37']['inputs']['value']),
 			('YuE tags', ''))
+		ace_graph = launch.patch_workflow(json.loads(ACE_WF.read_text()), card, 4100,
+			settings(no_slg=True), ACE_WF.stem)
+		self.assertEqual((ace_graph['2']['inputs']['value'], ace_graph['3']['inputs']['value'],
+			ace_graph['4']['inputs']['value']), ('ACE caption', '[Verse]\nla', 180))
 
 	def test_per_model_packs_keep_their_own_adapter_and_suggestion(self):
-		"""stable-audio.js and yue2.js are separate prompt files: each card
+		"""stable-audio.js, yue2.js and ace-music-flash.js are separate prompt files: each card
 		carries one model block and proposes that model's own workflow."""
 		with tempfile.TemporaryDirectory() as directory:
 			root = Path(directory)
@@ -1000,14 +1086,22 @@ if (typeof module !== 'undefined' && module.exports) {
 			yue = root / 'yue2.js'
 			yue.write_text("const yue2Prompts = [{genre_id: 'blues', sample_id: 'main', "
 				"lyrics: '', style: 'Delta blues'}];", encoding='utf-8')
+			ace = root / 'ace-music-flash.js'
+			ace.write_text("const aceMusicFlashPrompts = [{genre_id: 'blues', "
+				"sample_id: 'main', caption: 'ACE blues', lyrics: '', duration: 90}];",
+				encoding='utf-8')
 			sjob, = launch.parse_prompts(stable)
 			yjob, = launch.parse_prompts(yue)
+			ajob, = launch.parse_prompts(ace)
 		self.assertEqual(sjob['adapter'], 'stable-audio')
 		self.assertEqual(yjob['adapter'], 'yue2')
 		self.assertEqual(launch.proposed_for(sjob), ('stable-audio',))
 		self.assertEqual(launch.proposed_for(yjob), ('yue2',))
 		self.assertEqual(launch.caption_for(sjob, STABLE_WF.stem), 'Stable blues')
 		self.assertEqual(launch.caption_for(yjob, AUDIO_WF.stem), 'Delta blues')
+		self.assertEqual(ajob['adapter'], 'ace-music-flash')
+		self.assertEqual(launch.proposed_for(ajob), ('ace-music-flash',))
+		self.assertEqual(launch.caption_for(ajob, ACE_WF.stem), 'ACE blues')
 
 	def test_gallery_routes_gravity_cue_through_all_enabled_audio_workflows(self):
 		with tempfile.TemporaryDirectory() as directory:
@@ -1030,6 +1124,16 @@ if (typeof module !== 'undefined' && module.exports) {
 			meta = core.music.provenance(graph, dict(card, variant=0))
 			self.assertEqual((meta['cue'], meta['sample_id']), ('fly', 'loop'))
 			self.assertEqual(meta['checkpoint'], 'yue2_3b_int8_convrot.safetensors')
+			ace_template = json.loads(ACE_WF.read_text())
+			self.assertTrue(launch.compatible(ace_template, card))
+			ace_graph = launch.patch_workflow(ace_template, card, 123, settings(no_slg=True), ACE_WF.stem)
+			caption, lyrics, seed, _ = core.music.bindings(ace_graph)
+			self.assertEqual((caption['value'], lyrics['value'], seed['seed']),
+				('Bright synth arpeggio', '', 123))
+			self.assertEqual(ace_graph['4']['inputs']['value'], ace_template['4']['inputs']['value'])
+			ace_meta = core.music.provenance(ace_graph, dict(card, variant=0))
+			self.assertEqual(ace_meta['checkpoint'], 'ace_music_v1_flash_int8_convrot.safetensors')
+			self.assertEqual((ace_meta['cue'], ace_meta['caption']), ('fly', 'Bright synth arpeggio'))
 
 	@unittest.skipUnless(importlib.util.find_spec('PIL') and
 		importlib.util.find_spec('tkinter'), 'Pillow or Tkinter is not installed')
@@ -1220,7 +1324,7 @@ if (typeof module !== 'undefined' && module.exports) {
 				self.assertEqual(metadata['genre_id'], 'blues')
 				self.assertEqual(metadata['workflow'], STABLE_WF.stem)
 				self.assertEqual({json.loads(path.with_suffix('.flac.json').read_text())['workflow']
-					for path in audios}, {STABLE_WF.stem, AUDIO_WF.stem})
+					for path in audios}, {STABLE_WF.stem, AUDIO_WF.stem, ACE_WF.stem})
 				self.assertEqual(metadata['seed'], 42)
 
 				cues = root / 'cues.json'
@@ -1232,7 +1336,7 @@ if (typeof module !== 'undefined' && module.exports) {
 						'--out', str(out), '--server', f'http://127.0.0.1:{server.server_port}',
 						'--prompts', str(cues), '--wait']), 0)
 				page, count = build_audition(out)
-				self.assertEqual(count, 2)
+				self.assertEqual(count, 3)
 				audition = page.read_text()
 				self.assertIn('Impact &lt;test&gt;', audition)
 				self.assertIn('steps: 10', audition)

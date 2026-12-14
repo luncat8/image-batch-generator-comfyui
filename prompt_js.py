@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent  # the generator checkout
 CHECKOUT = 'music-tree'                 # sibling checkout directory name
 PACK_PATH = Path('js') / 'prompts.js'   # composed pack inside a checkout
 CATALOG = Path('js') / 'catalog.js'     # Music Tree marker for renamed checkouts
-MODEL_PACKS = ('stable-audio', 'yue2')  # per-model exports beside the pack
+MODEL_PACKS = ('stable-audio', 'yue2', 'ace-music-flash')  # per-model exports beside the pack
 
 IDENT = re.compile(r'[A-Za-z_$][\w$]*')
 NUMBER = re.compile(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?')
@@ -402,10 +402,12 @@ def parse(text, name, initial_bindings=None):
 
 
 def model_of(name):
-	"""Map a prompt-array name to its model block ('stable'/'yue2'), else None."""
+	"""Map a prompt-array name to its model block ('stable'/'yue2'/'ace'), else None."""
 	lowered = name.casefold()
 	if 'stable' in lowered:
 		return 'stable'
+	if lowered.startswith('ace') or 'acemusic' in lowered:
+		return 'ace'
 	if 'yue' in lowered:
 		return 'yue2'
 	return None
@@ -453,7 +455,7 @@ def pack_of(bindings, exports, name):
 	if len(modeled) != len(lists):
 		unmodeled = ', '.join(key for key, _ in lists if not model_of(key))
 		raise SystemExit(f'{name}: cannot tell which model {unmodeled} holds; '
-			'name arrays stable*/yue* or export one pack via module.exports')
+			'name arrays stable*/yue*/ace* or export one pack via module.exports')
 	return pair(modeled, name)
 
 
@@ -620,7 +622,8 @@ def locate(source, base=None, root=None):
 
 	Accepts a real pack path, a directory holding js/prompts.js, or the
 	sibling Music Tree checkout by name ('music-tree', optionally
-	'music-tree/stable-audio' or 'music-tree/yue2' for its per-model exports).
+	'music-tree/stable-audio', 'music-tree/yue2' or
+	'music-tree/ace-music-flash' for its per-model exports).
 	"""
 	rel = Path(source).expanduser()
 	candidates = [rel] if rel.is_absolute() else (

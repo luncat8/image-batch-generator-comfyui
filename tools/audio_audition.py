@@ -27,11 +27,11 @@ def build(root):
 	for group, sample, model, media, meta in sorted(entries, key=lambda row: row[:4]):
 		path = media.relative_to(root).as_posix()
 		title = f'{group} / {sample} · {model} · take {meta.get("take")} · seed {meta.get("seed")}'
-		prompt = meta.get('style', meta.get('text', ''))
+		prompt = meta.get('style') or meta.get('caption') or meta.get('text', '')
 		if meta.get('lyrics'):
 			prompt = f'{prompt}\n\n{meta["lyrics"]}'
 		settings = ' · '.join(f'{key}: {meta[key]}' for key in
-			('workflow', 'encoder', 'seconds', 'steps', 'cfg', 'sampler_name', 'scheduler') if key in meta)
+			('workflow', 'encoder', 'seconds', 'duration', 'steps', 'cfg', 'sampler_name', 'scheduler') if key in meta)
 		rows.append(f'<article><h2>{html.escape(title)}</h2><p>{html.escape(settings)}</p>'
 			f'<audio controls preload="none" src="{quote(path)}"></audio>'
 			f'<p><code>{html.escape(path)}</code></p><pre>{html.escape(str(prompt))}</pre></article>')

@@ -12,7 +12,7 @@
   },
   "2": {
     "inputs": {
-      "value": "A bright Japanese anime opening theme, J-pop meets J-rock hybrid, 172 BPM, 4/4, A major, Japanese-language vocals.\nLead is a youthful, clear female voice with a slight breathy edge, doubled in the choruses and joined by a small sing-along backing choir in the final chorus.\nInstrumentation: driving twin electric guitars with palm-muted eighth-note chugs, punchy hybrid drums, bright piano octaves, arpeggiated FM synth, glockenspiel sparkles, a string swell in the pre-chorus and a round electric bass locked to the kick.\nIntro: a lone detuned music box arpeggio over soft tape hiss, then a snare pickup launches the full band. Verses stay light with piano, bass and fingerpicked guitar. Pre-choruses add string swell and 16th-note hats. Choruses are full-band with an anthemic sing-along hook. Bridge drops to half-time with reverse cymbal and a filtered vocal, then the final chorus adds choir and a bell countermelody and ends on a sustained A chord with a short tape stop.\nProduction: glossy modern J-pop mix, wide guitars, tight low end, light sidechain pumping, restrained vocal reverb, tasteful rock drive only — no harsh distortion"
+      "value": "##prompt"
     },
     "class_type": "PrimitiveStringMultiline",
     "_meta": {
@@ -23,7 +23,7 @@
   },
   "3": {
     "inputs": {
-      "value": "[Intro]\n(music box)\n\n[Verse 1]\n夜のディスプレイ　カーソルが踊る\n四角いノードを　指でつないで\nプロンプトひとつ　書きかけては\n消して　また書く　魔法の呪文\n\n[Pre-Chorus]\nキューが回り出す　ドキドキの音\nシードを変えたら　何が生まれる？\n\n[Chorus]\nつながって　ひらけ！　ノードの海\n線と線が　光になる\nレンダリングの向こう側\nわたしだけの　世界が生まれてく\n\n[Verse 2]\nサンプラー回して　ステップ数えて\nCFG ちょっと　上げてみよう\nVAE くぐらせ　ぴかぴかの色\n失敗もぜんぶ　素材になるよ\n\n[Pre-Chorus]\nキューが回り出す　ドキドキの音\nシードを変えたら　何が生まれる？\n\n[Bridge]\n真っ白なキャンバス　ノイズの向こう\nまだ見ぬ絵が　手を振ってる\n\n[Final Chorus]\nつながって　ひらけ！　ノードの海\nぜんぶの線が　歌になる\n保存した PNG の中\n明日のわたしが　笑ってる\n\n[Outro]\nららら…"
+      "value": ""
     },
     "class_type": "PrimitiveStringMultiline",
     "_meta": {
@@ -34,7 +34,7 @@
   },
   "4": {
     "inputs": {
-      "value": 60
+      "value": 120
     },
     "class_type": "PrimitiveFloat",
     "_meta": {
@@ -45,7 +45,7 @@
   },
   "5": {
     "inputs": {
-      "seed": 42
+      "seed": 0
     },
     "class_type": "SeedNode",
     "_meta": {

@@ -116,6 +116,7 @@ break the scripts.
 | `video_minimax_pika_h3_flex_t2v_api` | MiniMax H3 + Pika LoRA | video, ManualSigmas |
 | `audio_stable_audio_3_medium_api` | Stable Audio 3 Medium | audio, SFX / instrument / music |
 | `audio_yue2_text2music_api` | YuE2 3B (int8) | audio, style + lyrics |
+| `audio_ace_music_flash_api` | ACE Music Flash v1 (int8) | audio, caption + lyrics, ABC plan |
 
 The Krea 2, MOSS-Image, Qwen-Image 2.1 and Z-Image Turbo graphs are adapted
 from the [Comfy-Org workflow templates](https://github.com/Comfy-Org/workflow_templates)
@@ -259,14 +260,18 @@ tile pack.
 
 python -m pip install -r requirements-audio.txt
 
-The batch CLI supports Stable Audio and YuE2 packs in JSON or plain JavaScript, collects model provenance, and writes `genre_id` into both models' sidecars. JavaScript packs are parsed directly — top-level `const` arrays (`stableAudioPrompts`, `yue2Prompts`, …) and `module.exports` both work, with no Node dependency. Runtime glue is skipped, not rejected: braceless `if (…) module.exports = …;` guards, object methods and `publish(…)` calls all load, and a composer whose `list` is filled at run time (`js/prompts.js`) is rebuilt from its sibling `js/prompts/stable-audio.js` + `js/prompts/yue2.js`, reported on one console line. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
+The batch CLI supports Stable Audio, YuE2 and ACE Music Flash packs in JSON or plain JavaScript, collects model provenance, and writes `genre_id` into all models' sidecars. JavaScript packs are parsed directly — top-level `const` arrays (`stableAudioPrompts`, `yue2Prompts`, …) and `module.exports` both work, with no Node dependency. Runtime glue is skipped, not rejected: braceless `if (…) module.exports = …;` guards, object methods and `publish(…)` calls all load, and a composer whose `list` is filled at run time (`js/prompts.js`) is rebuilt from its sibling `js/prompts/stable-audio.js` + `js/prompts/yue2.js`, reported on one console line. A composed Music Tree `js/prompts.js` pack gives each model its own prompt block; run each workflow with the same seed and variant count to compare aligned takes:
 
 ```sh
 python3 comfy_queue.py --prompts music-tree \
   --types blues --workflow audio_stable_audio_3_medium_api --seed 4100 --variants 2
 python3 comfy_queue.py --prompts music-tree \
   --types blues --workflow audio_yue2_text2music_api --seed 4100 --variants 2
+python3 comfy_queue.py --prompts music-tree \
+  --types blues --workflow audio_ace_music_flash_api --seed 4100 --variants 2
 ```
+
+ACE packs carry their own `ace` block (`caption`, optional `lyrics`, optional `duration` in seconds up to 600); without one, the fallback block's text becomes the caption and the graph's 120 s duration applies. Prompt-writing rules are in [`skills/ace-music-flash/SKILL.md`](skills/ace-music-flash/SKILL.md).
 
 When the Music Tree checkout sits next to this repo under the same parent directory, it is detected automatically: `--prompts music-tree` resolves to its `js/prompts.js`, `--prompts music-tree/stable-audio` to the per-model export, and the shipped `projects/music-tree.json` (which leaves `prompts` empty) picks the pack up without any flag. The desktop gallery (and the `launch.py` batch it runs) lists that checkout's two per-model packs (`stable-audio.js`, `yue2.js`) as separate prompt files, each with a `◎` button that selects its own proposed workflow for every prompt in the file. Two sibling `const` arrays are paired per `genre_id`/`sample_id` into the composed form.
 
@@ -274,4 +279,4 @@ After Music Tree audio takes are collected, the CLI and desktop gallery run the 
 
 See the [Music Tree plan and commands](projects/music-tree-plan.md), [audio pack format](projects/README.md), and centralized [prompt-writing skills](skills/README.md).
 
-For Stable Audio 3 game cues, see [Gravity Trajectory sound compatibility](projects/gravity-sounds.md). Both audio workflows can build an offline audition page with `python tools/audio_audition.py <output-directory>`.
+For Stable Audio 3 game cues, see [Gravity Trajectory sound compatibility](projects/gravity-sounds.md). All audio workflows can build an offline audition page with `python tools/audio_audition.py <output-directory>`.

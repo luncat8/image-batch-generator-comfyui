@@ -339,6 +339,7 @@ def preferred_workflows(item):
 	if item.get('workflow_prompts'):
 		return tuple(item['workflow_prompts'])
 	return {'yue2': ('audio_yue2_text2music_api',),
+		'ace-music-flash': ('audio_ace_music_flash_api',),
 		'stable-audio': ('audio_stable_audio_3_medium_api',)}.get(item.get('adapter'), ())
 
 
@@ -536,6 +537,13 @@ def patch_audio(workflow, job, args):
 		style['value'], lyrics['value'] = job['text'], job.get('lyrics', '')
 		if job['seed'] is not None:
 			seed['seed'] = job['seed']
+		# Only an ace block's own duration drives the ACE graph; a stable
+		# block's seconds (or a cue's) stay with their own model, exactly as
+		# YuE2 ignores cue seconds above.
+		if music.adapter(workflow) == 'ace-music-flash' and job.get('duration') is not None:
+			duration = music.duration_binding(workflow)
+			if duration is not None:
+				duration['value'] = job['duration']
 		for key in ('steps', 'cfg'):
 			if getattr(args, key) is not None:
 				one_node(workflow, 'KSampler')['inputs'][key] = getattr(args, key)
@@ -755,7 +763,7 @@ def make_jobs(items, args, workflows, auto_default=None):
 	# choose text and never suppress a prompt/workflow pair.
 	jobs = []
 	audio_targets = set()
-	# Music Tree exports one row per model; combine stable/YuE2 into one
+	# Music Tree exports one row per model; combine stable/YuE2/ACE into one
 	# prompt identity so each workflow gets the right authored block once.
 	grouped, audio_groups = [], {}
 	for item in items:
@@ -767,7 +775,7 @@ def make_jobs(items, args, workflows, auto_default=None):
 				grouped.append(copy)
 			model = item.get('adapter')
 			audio_groups[key]['model_prompts'][model] = {
-				key: item[key] for key in ('text', 'style', 'lyrics', 'seconds', 'steps') if key in item}
+				key: item[key] for key in ('text', 'style', 'caption', 'lyrics', 'seconds', 'duration', 'steps') if key in item}
 		else:
 			grouped.append(item)
 	items = grouped

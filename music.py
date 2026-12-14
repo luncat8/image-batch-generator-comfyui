@@ -36,13 +36,16 @@ def read_pack(path):
 		if not all(isinstance(row, dict) for row in pack):
 			invalid('prompt array entries must be objects')
 			return []
-		if all('stable' in row or 'yue2' in row for row in pack):
+		if all('stable' in row or 'yue2' in row or 'ace' in row for row in pack):
 			return rows_from_entries(pack, invalid)  # composed rows, no list wrapper
-		stable = any('text' in row or 'seconds' in row for row in pack)
+		ace = any('caption' in row for row in pack)
+		stable = not ace and any('text' in row or 'seconds' in row for row in pack)
+		block = 'ace' if ace else 'stable' if stable else 'yue2'
 		return rows_from_entries([
 			{'genre_id': row.get('genre_id'), 'sample_id': row.get('sample_id', 'main'),
-				('stable' if stable else 'yue2'): row} for row in pack], invalid,
-			default_adapter='stable-audio' if stable else 'yue2')
+				block: row} for row in pack], invalid,
+			default_adapter={'ace': 'ace-music-flash', 'stable': 'stable-audio',
+				'yue2': 'yue2'}[block])
 	rows = pack.get('samples') if isinstance(pack, dict) else None
 	if not isinstance(rows, list) or not rows:
 		invalid('expected a non-empty samples array')
@@ -75,9 +78,10 @@ def rows_from_entries(rows, invalid, default_adapter=None):
 		genre, sample = row.get('genre_id'), row.get('sample_id', 'main')
 		if not all(isinstance(v, str) and SLUG.fullmatch(v) for v in (genre, sample)):
 			invalid(f'{genre}/{sample}: genre_id and sample_id must be lowercase slugs')
-		blocks = ((('stable', 'stable-audio'), ('yue2', 'yue2'))
+		blocks = ((('stable', 'stable-audio'), ('yue2', 'yue2'), ('ace', 'ace-music-flash'))
 			if default_adapter is None else
 			(('stable', 'stable-audio'),) if default_adapter == 'stable-audio' else
+			(('ace', 'ace-music-flash'),) if default_adapter == 'ace-music-flash' else
 			(('yue2', 'yue2'),))
 		for block_name, adapter_name in blocks:
 			block = row.get(block_name)
@@ -102,6 +106,21 @@ def rows_from_entries(rows, invalid, default_adapter=None):
 					invalid(f'{genre}/{sample}: stable steps must be a positive integer')
 				items.append(dict(common, target=f'{genre}/{sample}.flac', text=text,
 					texts=[text], style='', lyrics='', seconds=seconds, steps=steps))
+			elif adapter_name == 'ace-music-flash':
+				caption = block.get('caption', block.get('style', block.get('text')))
+				lyrics = block.get('lyrics', '')
+				duration = block.get('duration', block.get('seconds'))
+				if not isinstance(caption, str) or not caption.strip() or not isinstance(lyrics, str):
+					invalid(f'{genre}/{sample}: ace caption must be non-blank and lyrics must be text')
+				if duration is not None and (type(duration) not in (int, float) or not 0 < duration <= 600):
+					invalid(f'{genre}/{sample}: ace duration must be 0 < s <= 600')
+				if len(caption) + len(lyrics) > 4096:
+					invalid(f'{genre}/{sample}: ace caption and lyrics together exceed 4096 characters')
+				item = dict(common, target=f'{genre}/{sample}.opus', style=caption,
+					text=caption, texts=[caption], caption=caption, lyrics=lyrics)
+				if duration is not None:
+					item['duration'] = duration
+				items.append(item)
 			else:
 				style, lyrics = block.get('style'), block.get('lyrics', '')
 				if not isinstance(style, str) or not style.strip() or not isinstance(lyrics, str):
@@ -109,7 +128,7 @@ def rows_from_entries(rows, invalid, default_adapter=None):
 				items.append(dict(common, target=f'{genre}/{sample}.opus', style=style,
 					text=style, texts=[style], lyrics=lyrics))
 	if not items:
-		invalid('no prompts for either model')
+		invalid('no prompts for any model')
 	return items
 
 
@@ -142,9 +161,15 @@ def read_cues(pack, invalid):
 	return items
 
 
+ACE_CLASSES = ('AceMusicFlashGenerateABC', 'TextEncodeAceMusicFlash',
+	'EmptyAceMusicFlashLatentAudio')
+
+
 def adapter(graph):
 	if any(node.get('class_type') == 'YuE2GenerateMusic' for node in graph.values()):
 		return 'yue2'
+	if any(node.get('class_type') in ACE_CLASSES for node in graph.values()):
+		return 'ace-music-flash'
 	if any(node.get('class_type') == 'CLIPLoader' and node['inputs'].get('type') == 'stable_audio'
 			for node in graph.values()):
 		return 'stable-audio'
@@ -197,22 +222,48 @@ def save_nodes(graph):
 
 
 def bindings(graph):
-	"""Follow the generator's inputs, keeping shared ABC/sampler links intact."""
-	generators = [n for n in graph.values() if n.get('class_type') == 'YuE2GenerateMusic']
+	"""Follow the generator's inputs, keeping shared ABC/sampler links intact.
+
+	YuE2 and ACE Music Flash expose the same shape — a caption/style text
+	node, a lyrics node, a shared SeedNode and the checkpoint's CLIP output —
+	so both return (text, lyrics, seed, loader) input dicts; for ACE the
+	text is the caption.
+	"""
+	generators = [n for n in graph.values()
+		if n.get('class_type') in ('YuE2GenerateMusic', 'TextEncodeAceMusicFlash')]
 	if len(generators) != 1:
-		raise SystemExit('audio workflow needs exactly one YuE2GenerateMusic node')
-	inputs = generators[0]['inputs']
+		raise SystemExit('audio workflow needs exactly one YuE2GenerateMusic or '
+			'TextEncodeAceMusicFlash node')
+	generator = generators[0]
+	primary = 'caption' if generator.get('class_type') == 'TextEncodeAceMusicFlash' else 'style'
+	label = 'ACE Music Flash' if primary == 'caption' else 'YuE2'
+	inputs = generator['inputs']
 
 	def source(name, key):
 		link = inputs.get(name)
 		if not isinstance(link, list) or len(link) != 2:
-			raise SystemExit(f'YuE2 {name} must link to a node with a {key} input')
+			raise SystemExit(f'{label} {name} must link to a node with a {key} input')
 		node = graph.get(str(link[0]), {}).get('inputs', {})
 		if key not in node:
-			raise SystemExit(f'YuE2 {name} source has no {key} input')
+			raise SystemExit(f'{label} {name} source has no {key} input')
 		return node
 
-	return source('style', 'value'), source('lyrics', 'value'), source('seed', 'seed'), source('clip', 'ckpt_name')
+	return source(primary, 'value'), source('lyrics', 'value'), source('seed', 'seed'), source('clip', 'ckpt_name')
+
+
+def duration_binding(graph):
+	"""The inputs holding an ACE graph's maximum duration, or None if not ACE."""
+	for node in graph.values():
+		if node.get('class_type') != 'TextEncodeAceMusicFlash':
+			continue
+		link = node['inputs'].get('duration')
+		if not isinstance(link, list) or len(link) != 2:
+			raise SystemExit('ACE Music Flash duration must link to a node with a value input')
+		source = graph.get(str(link[0]), {}).get('inputs', {})
+		if 'value' not in source:
+			raise SystemExit('ACE Music Flash duration source has no value input')
+		return source
+	return None
 
 
 def provenance(graph, job):
@@ -226,9 +277,17 @@ def provenance(graph, job):
 	style, lyrics, seed, loader = bindings(graph)
 	# Keep the source pack identity so either model's take maps to the same card.
 	group = {'cue': job['cue']} if 'cue' in job else {'genre_id': job['genre_id']}
-	return dict(group, sample_id=job['sample_id'], take=job['variant'] + 1,
+	record = dict(group, sample_id=job['sample_id'], take=job['variant'] + 1,
 		checkpoint=loader['ckpt_name'], seed=seed['seed'],
 		style=style['value'], lyrics=lyrics['value'])
+	if adapter(graph) == 'ace-music-flash':
+		# 'caption' names the ACE input accurately; 'style' stays as the
+		# alias the shared audio readers (audition page, gallery) already use.
+		record['caption'] = style['value']
+		duration = duration_binding(graph)
+		if duration is not None:
+			record['duration'] = duration['value']
+	return record
 
 
 def cue_run_dir(graph, metadata):

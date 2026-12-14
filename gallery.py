@@ -355,9 +355,9 @@ class PromptCard(tk.Frame):
 				(["Fallback: " + job["caption"]] if job.get("fallback_texts") else []) +
 				[f"{name}: {t}" for name, t in job["workflow_prompts"].items()])
 		elif job.get("model_prompts"):
-			labels = {"stable-audio": "Stable Audio 3", "yue2": "YuE2"}
+			labels = {"stable-audio": "Stable Audio 3", "yue2": "YuE2", "ace-music-flash": "ACE Music Flash"}
 			text = "\n\n".join(
-				f"{labels.get(name, name)}: {prompt.get('text') or prompt.get('style') or ''}"
+				f"{labels.get(name, name)}: {prompt.get('text') or prompt.get('style') or prompt.get('caption') or ''}"
 				for name, prompt in job["model_prompts"].items())
 		else:
 			text = job["caption"]
@@ -2013,7 +2013,7 @@ class App(tk.Tk):
 			return 0
 		blocks = ([job.get("caption", "")] +
 			list(job.get("workflow_prompts", {}).values()) +
-			[p.get("text") or p.get("style") or "" for p in job.get("model_prompts", {}).values()])
+			[p.get("text") or p.get("style") or p.get("caption") or "" for p in job.get("model_prompts", {}).values()])
 		if not any((text or "").strip() for text in blocks):
 			# an empty draft card: never send a blank prompt to a model
 			message = "this prompt has no text yet - use Edit prompt first"

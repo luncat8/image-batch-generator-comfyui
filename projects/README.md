@@ -160,22 +160,27 @@ writable project instead.
 Music Tree's composed `js/prompts.js` can be used directly, alongside its
 flat `js/prompts/stable-audio.js` and `js/prompts/yue2.js` exports. A composed
 entry carries `genre_id`, optional `sample_id` (defaults to `main`), and
-`stable` / `yue2` blocks. The composer computes that list in `publish()`, not
+`stable` / `yue2` / `ace` blocks. The composer computes that list in `publish()`, not
 in a literal, so a read that finds the list empty pairs the sibling
 `stable-audio.js` and `yue2.js` rows instead and says so on the console.
 Runtime code in these files — the guarded `module.exports` one-liner, object
 methods, `require()` calls — is skipped, never a parse error. Stable Audio reads `text`, `seconds`, and optional
-`steps` (default 8); YuE2 reads `style` and optional `lyrics` (default empty).
+`steps` (default 8); YuE2 reads `style` and optional `lyrics` (default empty);
+ACE Music Flash reads `caption`, optional `lyrics` (default empty) and optional
+`duration` in seconds (0-600; `seconds` accepted as an alias), with caption +
+lyrics limited to 4,096 characters together. See
+[`skills/ace-music-flash/SKILL.md`](../skills/ace-music-flash/SKILL.md).
 Each model uses only its own block, so the same `--seed` and `--variants`
 compare matching genre/sample takes without reusing mismatched prompt text.
 
-Audio prompt packs for YuE2 and Stable Audio appear as cards and can be queued
-like visual prompts. When one genre/sample has both model blocks, the gallery
+Audio prompt packs for YuE2, ACE Music Flash and Stable Audio appear as cards and can be queued
+like visual prompts. When one genre/sample has model blocks, the gallery
 shows one card with a model-prompt switch; it selects the matching prompt and
 workflow for queueing. Gravity cue packs default to Stable Audio; to try the
-same prompts in YuE2, uncheck Stable Audio and check YuE2. The cue text goes
-into **Style**, **Lyrics** is left blank, and YuE2 uses its own duration and
-sampler defaults instead of the cue's `seconds` and `steps`.
+same prompts in YuE2 or ACE Music Flash, uncheck Stable Audio and check that
+workflow. The cue text goes into **Style**/**Caption**, **Lyrics** is left
+blank (which ACE reads as an instrumental), and YuE2/ACE use their own
+duration and sampler defaults instead of the cue's `seconds` and `steps`.
 
 Click **Play** on a take to preview it in place, and click the same button
 (**Stop**) to end playback. Playing a different take stops the previous one.
