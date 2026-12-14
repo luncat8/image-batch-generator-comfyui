@@ -26,3 +26,6 @@ make button near prompt files ico '+' to add new.
 reorder prompts will not cause gui glitch.
 
 edit is not in-place but in new window. better always add new es empty in list and edit in list same way all prompts: new and existing if this is possible and fast in py.
+
+
+global adjustments controls: slider 0 - inherit from workflow, >0 - redefine. implement for music and video workflows to easy set length . wire it properly individually to workflows
