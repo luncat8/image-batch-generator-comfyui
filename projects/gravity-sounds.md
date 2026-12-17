@@ -1,6 +1,6 @@
 # Gravity Trajectory sound compatibility
 
-**Source of truth:** keep the authored cues in Gravity Trajectory's `sounds/generator/prompts.json`; this repository does not copy or curate a second prompt pack. The two generators have different jobs: this repo's ComfyUI workflow renders candidate audio, while Gravity's `sounds/generator/generate.py --select` imports a chosen candidate, prepares runtime files, and updates `pack.js`. So the upstream tool does not replace candidate generation or auditioning. If you do not need to render and choose new samples, you can skip this project's sound-generation workflow and simply use the upstream prompts/tooling.
+**Source of truth:** keep the authored cues in Gravity Trajectory's `sounds/generator/prompts.json`; the Stable Audio project reads that upstream bank directly. The two experimental music-model banks below are local adaptations. The two generators have different jobs: this repo's ComfyUI workflow renders candidate audio, while Gravity's `sounds/generator/generate.py --select` imports a chosen candidate, prepares runtime files, and updates `pack.js`. So the upstream tool does not replace candidate generation or auditioning. If you do not need to render and choose new samples, you can skip this project's sound-generation workflow and simply use the upstream prompts/tooling.
 
 Gravity Trajectory (reviewed at `1bd3eb1`) has four runtime sample slots: `aim` and `armed` loop; `launch` and `fly` are one-shots. The selected-samples engine reads `sounds/selected/pack.js` and falls back to synths for missing or unplayable cues. The default Voronoi engine does not require audio files.
 
@@ -16,11 +16,18 @@ The full pack produces 24 jobs with two takes per prompt. `--types launch` runs 
 
 Replace `--dry-run` with `--wait` to generate and collect, or collect later with `python comfy_queue.py --project projects/gravity-sounds.json --collect`. Then run `python tools/audio_audition.py output/gravity-sounds` and open the generated `audition.html` to compare candidates.
 
-For a YuE2 audition, select the YuE2 workflow in the gallery or add
-`--workflow audio_yue2_text2music_api` to the CLI command. This reuses each
-cue's text as the style prompt with blank lyrics; the cue's Stable Audio
-length and steps do not apply. YuE2 may still generate vocals and is not a
-substitute for the short, duration-controlled game-cue workflow.
+## YuE2 and ACE Music Flash banks
+
+Both banks adapt all 12 cues from the [upstream prompt bank](https://github.com/luncat8/gravity-trajectory/blob/ed6a77bb411e4e972447a994b4f9d190972db1db/sounds/generator/prompts.json), preserving cue groups, IDs, and order for comparison. Select the matching project in the gallery or specify its workflow in the CLI:
+
+```sh
+python comfy_queue.py --project projects/gravity-sounds-yue2.json \
+  --workflow audio_yue2_text2music_api --dry-run
+python comfy_queue.py --project projects/gravity-sounds-flash.json \
+  --workflow audio_ace_music_flash_api --dry-run
+```
+
+[YuE2](gravity-sounds/yue2.json) uses style prompts and blank lyrics. It inherits the workflow's duration ceiling (override with `--length`) and may still generate vocals. [Flash](gravity-sounds/flash.json) uses captions, blank lyrics, and the source durations as per-cue ceilings. Neither bank carries over Stable Audio's sampling steps. These are audition banks, not replacements for the game's duration-controlled sound effects.
 
 **Keep installation game-side.** From the Gravity Trajectory checkout, use its existing command with an absolute path to the selected candidate and ffmpeg on `PATH`:
 

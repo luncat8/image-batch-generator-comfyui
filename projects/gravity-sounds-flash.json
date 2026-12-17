@@ -1,0 +1,10 @@
+{
+	"name": "gravity-sounds-flash",
+	"prompts": [
+		"gravity-sounds/flash.json"
+	],
+	"workflows": "../workflows",
+	"output": "../output/gravity-sounds-flash",
+	"prefix": "gravity-sounds-flash",
+	"default_workflow": "audio_ace_music_flash_api"
+}

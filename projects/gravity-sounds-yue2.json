@@ -1,0 +1,10 @@
+{
+	"name": "gravity-sounds-yue2",
+	"prompts": [
+		"gravity-sounds/yue2.json"
+	],
+	"workflows": "../workflows",
+	"output": "../output/gravity-sounds-yue2",
+	"prefix": "gravity-sounds-yue2",
+	"default_workflow": "audio_yue2_text2music_api"
+}
