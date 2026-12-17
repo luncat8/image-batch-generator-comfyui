@@ -3,84 +3,84 @@
 		"genre_id": "aim",
 		"sample_id": "amp-sustain",
 		"lyrics": "",
-		"caption": "A single sustained low electric guitar note through an extremely high-gain distorted amplifier, rich buzzing harmonics and controlled feedback, close recorded, steady intensity, no chord changes, isolated guitar. Instrumental game cue, no vocals.",
+		"caption": "Dark ambient drone instrumental, solo electric guitar through a high-gain distorted amplifier, a single sustained low note with rich buzzing harmonics and controlled feedback, steady tense mood, close dry production, pure loopable sustain with static harmony.",
 		"duration": 7
 	},
 	{
 		"genre_id": "aim",
 		"sample_id": "feedback-edge",
 		"lyrics": "",
-		"caption": "One long heavy electric guitar tone held on the same pitch, saturated high-gain fuzz and smooth amplifier feedback, dark sci-fi tension, continuous sustain rather than a melody, solo instrument. Instrumental game cue, no vocals.",
+		"caption": "Dark sci-fi drone instrumental, solo electric guitar with saturated high-gain fuzz, one long heavy tone held on a single pitch with smooth amplifier feedback, continuous sustain and brooding tension, close recording, steady loopable drone.",
 		"duration": 8
 	},
 	{
 		"genre_id": "aim",
 		"sample_id": "metal-drone",
 		"lyrics": "",
-		"caption": "Sustained distorted electric guitar power-note drone, thick overdriven amp buzz with a subtle wavering feedback overtone, steady and aggressive, no drums or voices. Instrumental game cue, no vocals.",
+		"caption": "Heavy metal drone instrumental, solo electric guitar power note through a thick overdriven amplifier, sustained buzz with a subtle wavering feedback overtone, steady aggressive mood, close dry production, solo guitar only with static harmony.",
 		"duration": 6
 	},
 	{
 		"genre_id": "armed",
 		"sample_id": "cymbal-tremolo",
 		"lyrics": "",
-		"caption": "Soft continuous cymbal roll played rapidly with mallets on a ride cymbal, delicate shimmering metallic tremolo, steady and suspenseful, close stereo recording, no big crash or drums. Instrumental game cue, no vocals.",
+		"caption": "Ambient instrumental, ride cymbal tremolo with soft mallet rolls, delicate shimmering metallic wash held steadily, quiet suspenseful mood, close stereo recording, continuous tremolo throughout, solo cymbal only.",
 		"duration": 6
 	},
 	{
 		"genre_id": "armed",
 		"sample_id": "brush-shimmer",
 		"lyrics": "",
-		"caption": "Airy bright cymbal shimmer, fast gentle brush roll on a suspended crash cymbal, even continuous sparkling metallic wash, quiet anticipation, no isolated impact. Instrumental game cue, no vocals.",
+		"caption": "Ambient instrumental, suspended crash cymbal with gentle brush rolls, airy bright shimmer and continuous sparkling wash, quiet suspenseful mood, close stereo recording, even tremolo throughout, solo cymbal only.",
 		"duration": 7
 	},
 	{
 		"genre_id": "armed",
 		"sample_id": "space-ride",
 		"lyrics": "",
-		"caption": "A rapid soft tremolo on a large ride cymbal, fine metallic hiss and warm sparkling overtones hanging steadily in a spacious sci-fi room, no beat or speech. Instrumental game cue, no vocals.",
+		"caption": "Sci-fi ambient instrumental, large ride cymbal with rapid soft tremolo, fine metallic hiss and warm sparkling overtones, spacious room sound, steady airy mood, wide stereo recording, continuous tremolo throughout, solo cymbal only.",
 		"duration": 5
 	},
 	{
 		"genre_id": "launch",
 		"sample_id": "thunder-crack",
 		"lyrics": "",
-		"caption": "A single massive low-frequency thunder strike, deep explosive sub-bass impact immediately followed by a long rolling rumble and distant echo fading away, cinematic, no rain. Instrumental game cue, no vocals.",
+		"caption": "Cinematic impact instrumental, deep thunder, a single massive low-frequency strike with explosive sub-bass boom, long rolling rumble and distant echo fading away, dramatic spacious mood, wide stereo production, single impact only.",
 		"duration": 4
 	},
 	{
 		"genre_id": "launch",
 		"sample_id": "rail-thunder",
 		"lyrics": "",
-		"caption": "Electromagnetic launch impact like deep thunder, one weighty low boom, layered cavernous reflections and a gritty rumbling tail that fades into silence, wide stereo. Instrumental game cue, no vocals.",
+		"caption": "Cinematic impact instrumental, electromagnetic launch boom like deep thunder, a single weighty low impact with cavernous reflections, gritty rumbling tail fading to silence, dramatic mood, wide stereo production, single impact only.",
 		"duration": 4
 	},
 	{
 		"genre_id": "launch",
 		"sample_id": "distant-boom",
 		"lyrics": "",
-		"caption": "A single low cinematic thunderclap heard across a vast valley, powerful bass thump and several diminishing rolling echoes, decays naturally, no music. Instrumental game cue, no vocals.",
+		"caption": "Cinematic impact instrumental, distant thunderclap across a vast valley, a single low boom with powerful bass thump and diminishing rolling echoes, natural decay, spacious mood, wide stereo production, single impact only.",
 		"duration": 4.5
 	},
 	{
 		"genre_id": "fly",
 		"sample_id": "space-rock",
 		"lyrics": "",
-		"caption": "VocalType: Instrumental, short energetic sci-fi space rock cue with overdriven electric guitar, pulsing bass, punchy drums and swirling analog synthesizers, soaring forward motion, no vocals, ending in a gentle fade. BPM: 120. Instrumental game cue, no vocals.",
+		"caption": "Sci-fi space rock instrumental, overdriven electric guitar, pulsing bass, punchy drums and swirling analog synthesizers, energetic soaring mood with forward motion, wide spacious mix, gentle fade out, 120 BPM.",
 		"duration": 10
 	},
 	{
 		"genre_id": "fly",
 		"sample_id": "cosmic-groove",
 		"lyrics": "",
-		"caption": "VocalType: Instrumental, retro-futuristic space rock instrumental, crunchy guitar riff over a driving bass groove and tight drums, shimmering cosmic synths and a spacious stereo echo, fades out. BPM: 112. Instrumental game cue, no vocals.",
+		"caption": "Retro-futuristic space rock instrumental, crunchy electric guitar riff, driving bass groove and tight drums, shimmering cosmic synthesizers, spacious stereo echo, groovy forward mood, fade out, 112 BPM.",
 		"duration": 10
 	},
 	{
 		"genre_id": "fly",
 		"sample_id": "orbital-riff",
 		"lyrics": "",
-		"caption": "VocalType: Instrumental, psychedelic science-fiction rock voyage, melodic distorted guitar, motorik drums, warm bass and sweeping synthesizer arpeggios, propulsive and adventurous, short fade out. BPM: 128. Instrumental game cue, no vocals.",
+		"caption": "Psychedelic sci-fi rock instrumental, melodic distorted guitar, motorik drums, warm bass and sweeping synthesizer arpeggios, propulsive adventurous mood, wide stereo mix, short fade out, 128 BPM.",
 		"duration": 10
 	}
 ]

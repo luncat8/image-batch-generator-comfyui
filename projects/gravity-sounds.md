@@ -18,7 +18,7 @@ Replace `--dry-run` with `--wait` to generate and collect, or collect later with
 
 ## YuE2 and ACE Music Flash banks
 
-Both banks adapt all 12 cues from the [upstream prompt bank](https://github.com/luncat8/gravity-trajectory/blob/ed6a77bb411e4e972447a994b4f9d190972db1db/sounds/generator/prompts.json), preserving cue groups, IDs, and order for comparison. Select the matching project in the gallery or specify its workflow in the CLI:
+Both banks adapt all 12 cues from the [upstream prompt bank](https://github.com/luncat8/gravity-trajectory/blob/ed6a77bb411e4e972447a994b4f9d190972db1db/sounds/generator/prompts.json), preserving cue groups, IDs, and order for comparison. The wording is rewritten per model — not Stable Audio text with the field renamed — following [`skills/yue2-music/`](../skills/yue2-music/SKILL.md) and [`skills/ace-music-flash/`](../skills/ace-music-flash/SKILL.md). Select the matching project in the gallery or specify its workflow in the CLI:
 
 ```sh
 python comfy_queue.py --project projects/gravity-sounds-yue2.json \
@@ -27,7 +27,9 @@ python comfy_queue.py --project projects/gravity-sounds-flash.json \
   --workflow audio_ace_music_flash_api --dry-run
 ```
 
-[YuE2](gravity-sounds/yue2.json) uses style prompts and blank lyrics. It inherits the workflow's duration ceiling (override with `--length`) and may still generate vocals. [Flash](gravity-sounds/flash.json) uses captions, blank lyrics, and the source durations as per-cue ceilings. Neither bank carries over Stable Audio's sampling steps. These are audition banks, not replacements for the game's duration-controlled sound effects.
+[YuE2](gravity-sounds/yue2.json) uses comma-tag styles (`Instrumental, genre, instruments, characteristics, BPM`) and blank lyrics. Stable Audio syntax (`TrackType:`, `VocalType:`, `Length:`) is dropped; drones and impacts are framed as instrumental genres (`dark ambient drone`, `cinematic impact`) with static harmony and no melody, and the `fly` cues keep their BPMs as style hints. It inherits the workflow's duration ceiling (override with `--length`, e.g. `--length 10` to match the longest cue) and may still generate vocals — empty lyrics do not guarantee an instrumental in the bundled graph, which has no Vocal→Ins edit.
+
+[Flash](gravity-sounds/flash.json) uses paragraph captions in ACE order (genre, voice, instruments, mood, production, tempo hint) and blank lyrics, which ACE reliably reads as `[Instrumental]`. The source durations are kept as per-cue ceilings. Neither bank carries over Stable Audio's sampling steps. These are audition banks, not replacements for the game's duration-controlled sound effects.
 
 **Keep installation game-side.** From the Gravity Trajectory checkout, use its existing command with an absolute path to the selected candidate and ffmpeg on `PATH`:
 
