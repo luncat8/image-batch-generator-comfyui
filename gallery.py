@@ -459,6 +459,26 @@ class PromptCard(tk.Frame):
 		self.e_text.pack(side="left", fill="both", expand=True)
 		scroll.pack(side="right", fill="y")
 		self.e_text.insert("1.0", self._scope_text(self._scope))
+		self.e_lyrics = None
+		if job.get("media") == "audio":
+			lyrics_box = tk.Frame(ed, bg=bg)
+			lyrics_box.pack(fill="both", expand=True, padx=8, pady=(4, 2))
+			lyrics_head = tk.Frame(lyrics_box, bg=bg)
+			lyrics_head.pack(fill="x")
+			tk.Label(lyrics_head, text="lyrics", bg=bg, fg=FAINT,
+					 font=F(7)).pack(side="left")
+			copy_song = self.app.mkbtn(lyrics_head, "Copy song-writing prompt",
+				lambda: self._copy_song_prompt())
+			copy_song.pack(side="right")
+			Tooltip(copy_song, "Copy an instruction for an LLM to format these lyrics and improve the music prompt")
+			self.e_lyrics = tk.Text(lyrics_box, wrap="word", bg=BG, fg=FG,
+				insertbackground=FG, font=F(9), relief="flat", undo=True,
+				padx=8, pady=6, height=6)
+			lyrics_scroll = tk.Scrollbar(lyrics_box, command=self.e_lyrics.yview, bg=BTN)
+			self.e_lyrics.configure(yscrollcommand=lyrics_scroll.set)
+			self.e_lyrics.pack(side="left", fill="both", expand=True)
+			lyrics_scroll.pack(side="right", fill="y")
+			self.e_lyrics.insert("1.0", job.get("lyrics", ""))
 
 		bar = tk.Frame(ed, bg=bg)
 		bar.pack(fill="x", padx=8, pady=(2, 8))
@@ -467,7 +487,9 @@ class PromptCard(tk.Frame):
 		self.app.mkbtn(bar, "Cancel", self._cancel_edit).pack(side="right")
 		self.app.mkbtn(bar, "Save", self._save_edit, primary=True).pack(
 			side="right", padx=(0, 6))
-		for widget in (self.e_text, self.e_cat, self.e_title, self.e_target):
+		for widget in (self.e_text, self.e_cat, self.e_title, self.e_target, self.e_lyrics):
+			if widget is None:
+				continue
 			widget.bind("<Control-Return>", self._save_edit)
 			widget.bind("<Escape>", self._cancel_edit)
 		# the app-wide Ctrl+Z deletes the last render: inside the editor it
@@ -479,6 +501,26 @@ class PromptCard(tk.Frame):
 		ed.pack(fill="x", before=self.thumb_box, pady=(4, 2))
 		self.e_text.focus_set()
 		return True
+
+	def _copy_song_prompt(self):
+		"""Copy an LLM task that returns reusable song caption and lyrics."""
+		music_prompt = self.e_text.get("1.0", "end-1c").strip()
+		lyrics = self.e_lyrics.get("1.0", "end-1c").strip() if self.e_lyrics else ""
+		instruction = (
+			"Improve this song-generation prompt and format the supplied lyrics for an AI music model. "
+			"Preserve the writer's meaning, language, distinctive wording, and intent; do not invent new verses. "
+			"Format lyrics with clear section tags such as [Verse 1], [Pre-Chorus], [Chorus], [Bridge], and [Outro], "
+			"retain line breaks, and put only sung words and section/brief vocal arrangement tags in the lyrics. "
+			"Improve the music prompt with concrete genre, vocal character and language, instruments, groove, mood, "
+			"arrangement, and production details; keep it concise and avoid contradictory cues. "
+			"Return exactly two labeled sections: MUSIC PROMPT and FORMATTED LYRICS. "
+			"Return only the MUSIC PROMPT if no lyrics were supplied.\n\n"
+			f"CURRENT MUSIC PROMPT:\n{music_prompt or '(none supplied)'}\n\n"
+			f"SOURCE LYRICS:\n{lyrics or '(none supplied)'}"
+		)
+		self.app.clipboard_clear()
+		self.app.clipboard_append(instruction)
+		self.app.status("copied song-writing prompt - paste it into your LLM")
 
 	def _scope_changed(self, *_args):
 		new = self._scope_var.get()
@@ -542,7 +584,9 @@ class PromptCard(tk.Frame):
 		old_target = self.job["target"]
 		try:
 			launch.update_prompt(path, old_target, category=category, title=title,
-								 target=target, text=text, workflow=workflow)
+								 target=target, text=text, workflow=workflow,
+								 lyrics=(self.e_lyrics.get("1.0", "end-1c").strip()
+									 if self.e_lyrics is not None else None))
 		except (SystemExit, OSError, ValueError) as error:
 			messagebox.showerror("Could not save prompt", str(error), parent=app)
 			return "break"
@@ -1401,6 +1445,7 @@ class App(tk.Tk):
 		self.prompt_actions = tk.Frame(right, bg=PANEL, padx=8, pady=5)
 		self.prompt_actions.pack(fill="x")
 		self.mkbtn(self.prompt_actions, "+ prompt", self.add_prompt).pack(side="left")
+		self.mkbtn(self.prompt_actions, "+ song", self.add_song_prompt).pack(side="left", padx=(5, 0))
 		self.mkbtn(self.prompt_actions, "+ from template", self.add_prompt_from_template).pack(side="left", padx=(5, 0))
 		self.mkbtn(self.prompt_actions, "check all prompts", lambda: self.set_all_jobs(True)).pack(side="left", padx=(14, 0))
 		self.mkbtn(self.prompt_actions, "uncheck all", lambda: self.set_all_jobs(False)).pack(side="left", padx=(5, 0))
@@ -2263,6 +2308,31 @@ class App(tk.Tk):
 		path = self._pick_prompt_file()
 		if path is not None:
 			self.add_prompt_to(path)
+
+	def add_song_prompt(self):
+		"""Create a Markdown audio card with the dedicated lyrics anchor."""
+		path = self._pick_prompt_file()
+		if path is None:
+			return None
+		if self.mode == self.GRID:
+			self.toggle_mode()
+		try:
+			category, target = launch.draft_heading(path, stem='song')
+			target = str(Path(target).with_suffix('.opus'))
+			used = {item['target'] for item in core.read_prompts(path)}
+			suffix = 2
+			base = target
+			while target in used:
+				target = f'{Path(base).stem}-{suffix}.opus'
+				suffix += 1
+			launch.append_prompt(path, category, 'New song', target, '', lyrics='')
+		except (SystemExit, OSError, ValueError) as error:
+			messagebox.showerror('Could not add song', str(error), parent=self)
+			return None
+		if not self._reload_jobs():
+			return None
+		return self._reveal_new(path, target,
+			f'added a song prompt to {path.name} - enter a music prompt and lyrics')
 
 	def add_prompt_to(self, path):
 		"""Append an empty prompt to `path`, reveal it and edit it in place."""

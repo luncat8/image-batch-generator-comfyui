@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 AUDIO_EXTS = ('.opus', '.flac', '.mp3', '.wav', '.ogg', '.m4a', '.aac')
+LYRICS_SLOT = '##lyrics'  # placeholder value used by bundled lyrics-capable workflow nodes
 SAVE_NODES = {'SaveAudio', 'SaveAudioMP3', 'SaveAudioOpus', 'SaveAudioAdvanced'}
 GRAVITY_CUES = ('aim', 'armed', 'launch', 'fly')
 SLUG = re.compile(r'[a-z0-9]+(?:[-_][a-z0-9]+)*')
@@ -177,6 +178,11 @@ def adapter(graph):
 
 
 def supports(graph, item):
+	# A Markdown song card must not silently lose its lyrics in Stable Audio,
+	# which has no lyrics input. Instrumental/audio cue packs keep their
+	# existing cross-model compatibility.
+	if item.get('song') and adapter(graph) == 'stable-audio':
+		return False
 	# Audio prompts are reusable across the supported audio graphs. The graph
 	# owns model-specific inputs not present in the prompt (lyrics, duration,
 	# steps, etc.); its exported values remain the defaults.
@@ -276,7 +282,9 @@ def provenance(graph, job):
 				('seed', 'steps', 'cfg', 'sampler_name', 'scheduler')})
 	style, lyrics, seed, loader = bindings(graph)
 	# Keep the source pack identity so either model's take maps to the same card.
-	group = {'cue': job['cue']} if 'cue' in job else {'genre_id': job['genre_id']}
+	group = ({'cue': job['cue']} if 'cue' in job else
+		{'genre_id': job['genre_id']} if 'genre_id' in job else
+		{'target': job.get('source_target', job.get('target', job['sample_id']))})
 	record = dict(group, sample_id=job['sample_id'], take=job['variant'] + 1,
 		checkpoint=loader['ckpt_name'], seed=seed['seed'],
 		style=style['value'], lyrics=lyrics['value'])

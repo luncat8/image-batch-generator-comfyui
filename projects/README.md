@@ -51,6 +51,39 @@ One caption per `### ` heading:
   A caption without them gets the project's `category_sizes` for its
   category, else `3:2` at 1.5 MP.
 
+## Song prompt cards
+
+Markdown cards can target the lyrics-capable YuE2 and ACE Music Flash audio
+workflows by adding a dedicated lyrics anchor. The normal quoted prompt is the
+music style (YuE2) or caption (ACE); lyrics are kept separate:
+
+```markdown
+### 1 · songs · First light → `songs/first-light.opus`
+> Warm indie folk ballad with an intimate alto vocal, fingerpicked acoustic guitar,
+> soft cello, a slow 6/8 pulse, and a gradual lift into a layered final chorus.
+*Lyrics:*
+> [Verse 1]
+> The morning opens slowly
+> Gold along the window frame
+>
+> [Chorus]
+> We will find our way to morning
+> We will learn to start again
+```
+
+- `*Lyrics:*` marks the card as a song and is followed by quoted lyric lines.
+  Preserve section labels and line breaks; the lyrics anchor is separate from
+  fallback or `*For:*` music-prompt text. The gallery's `+ song` action creates
+  the anchor and exposes a dedicated Lyrics field in the inline editor.
+- Song cards run only through audio workflows that accept lyrics (YuE2 and ACE
+  Music Flash); Stable Audio does not accept this card type, so its lyrics are
+  never silently discarded.
+- The Lyrics editor's **Copy song-writing prompt** button copies an LLM
+  instruction containing the current music prompt and source lyrics. Paste the
+  model's `MUSIC PROMPT` back into the prompt field and `FORMATTED LYRICS`
+  back into Lyrics, then queue the song. See
+  [`skills/songwriting/SKILL.md`](../skills/songwriting/SKILL.md).
+
 ## Shipping the renders back to a game repo
 
 The renders land in `output/<game>/` (git-ignored here). Copy the chosen

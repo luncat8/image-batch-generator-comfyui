@@ -23,7 +23,7 @@
   },
   "3": {
     "inputs": {
-      "value": ""
+      "value": "##lyrics"
     },
     "class_type": "PrimitiveStringMultiline",
     "_meta": {

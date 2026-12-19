@@ -663,6 +663,42 @@ class GeneratorTests(unittest.TestCase):
 				launch.update_prompt(pack, 'planet.png', text='',
 					workflow='image_moss_image_t2i')
 
+	def test_markdown_song_lyrics_anchor_round_trips_and_routes_to_vocal_models(self):
+		with tempfile.TemporaryDirectory() as directory:
+			pack = Path(directory) / 'songs.md'
+			launch.append_prompt(pack, 'songs', 'New song', 'songs/new-song.opus', '', lyrics='')
+			launch.update_prompt(pack, 'songs/new-song.opus',
+				text='Indie folk ballad, intimate alto vocal, guitar and cello.',
+				lyrics='[Verse 1]\nThe morning opens\n\n[Chorus]\nWe start again')
+			card, = launch.parse_prompts(pack)
+			self.assertEqual(card['media'], 'audio')
+			self.assertTrue(card['song'])
+			self.assertEqual(launch.proposed_for(card),
+				('audio_yue2_text2music_api', 'audio_ace_music_flash_api'))
+			self.assertEqual(card['lyrics'], '[Verse 1]\nThe morning opens\n\n[Chorus]\nWe start again')
+			self.assertEqual(card['caption'], 'Indie folk ballad, intimate alto vocal, guitar and cello.')
+			self.assertTrue(launch.compatible(json.loads(AUDIO_WF.read_text()), card))
+			self.assertTrue(launch.compatible(json.loads(ACE_WF.read_text()), card))
+			self.assertFalse(launch.compatible(json.loads(STABLE_WF.read_text()), card))
+			self.assertIn('*Lyrics:*\n> [Verse 1]', pack.read_text(encoding='utf-8'))
+			gui_graph = launch.patch_workflow(json.loads(AUDIO_WF.read_text()), card, 123,
+				settings(no_slg=True), AUDIO_WF.stem)
+			style, lyrics, *_ = core.music.bindings(gui_graph)
+			self.assertEqual(style['value'], card['caption'])
+			self.assertEqual(lyrics['value'], card['lyrics'])
+			meta = core.music.provenance(gui_graph, dict(card, variant=0))
+			self.assertEqual(meta['target'], 'songs/new-song.opus')
+			previous_workflows = core.WORKFLOWS
+			try:
+				core.WORKFLOWS = {path.stem: str(path) for path in (AUDIO_WF, ACE_WF, STABLE_WF)}
+				batch_jobs = core.make_jobs(core.read_prompts(pack), settings(out=directory),
+					list(core.WORKFLOWS))
+			finally:
+				core.WORKFLOWS = previous_workflows
+			self.assertEqual({item['workflow'] for item in batch_jobs},
+				{AUDIO_WF.stem, ACE_WF.stem})
+			self.assertTrue(all(item['lyrics'] == card['lyrics'] for item in batch_jobs))
+
 	def test_attach_files_updates_project_and_rejects_duplicate_item_id(self):
 		with tempfile.TemporaryDirectory() as directory:
 			root = Path(directory)
@@ -853,7 +889,7 @@ class GeneratorTests(unittest.TestCase):
 		template = json.loads(ACE_WF.read_text(encoding='utf-8'))
 		self.assertEqual(core.music.adapter(template), 'ace-music-flash')
 		self.assertEqual(template['2']['inputs']['value'], '##prompt')
-		self.assertEqual(template['3']['inputs']['value'], '')
+		self.assertEqual(template['3']['inputs']['value'], '##lyrics')
 		self.assertEqual(template['4']['inputs']['value'], 120)
 		self.assertEqual(template['5']['inputs']['seed'], 0)
 		pack = {'list': [{'genre_id': 'blues', 'sample_id': 'main',
@@ -1189,6 +1225,7 @@ if (typeof module !== 'undefined' && module.exports) {
 			self.assertEqual(graph['33:8']['inputs']['steps'], yue['33:8']['inputs']['steps'])
 			self.assertEqual(graph['33:25']['inputs']['max_duration'], yue['33:25']['inputs']['max_duration'])
 			self.assertEqual(yue['33:36']['inputs']['value'], '##prompt')
+			self.assertEqual(yue['33:37']['inputs']['value'], '##lyrics')
 			meta = core.music.provenance(graph, dict(card, variant=0))
 			self.assertEqual((meta['cue'], meta['sample_id']), ('fly', 'loop'))
 			self.assertEqual(meta['checkpoint'], 'yue2_3b_int8_convrot.safetensors')

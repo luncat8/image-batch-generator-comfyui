@@ -14,6 +14,7 @@ Keep reusable, model-specific writing guidance here. Keep project briefs, genre 
 ## Materials and audio
 
 - [Seamless textures](seamless-textures/SKILL.md): tileable fabric, ground, rind and surface textures, plus the tiling graphs and PBR follow-up.
+- [Songwriting](songwriting/SKILL.md): a focused song-only guide for improving music prompts and formatting supplied lyrics for YuE2 and ACE; separate from instrumental and SFX prompting.
 - [YuE2 music](yue2-music/SKILL.md): musical style, lyrics, and planning for the ComfyUI YuE2 workflow.
 - [ACE Music Flash](ace-music-flash/SKILL.md): caption, arrangement-tagged lyrics, duration and ABC planning for `audio_ace_music_flash_api`.
 - [Stable Audio 3](stable-audio-3/SKILL.md): short sound effects, isolated instruments, and instrumental music cues.

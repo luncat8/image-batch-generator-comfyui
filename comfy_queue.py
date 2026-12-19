@@ -203,6 +203,8 @@ def read_prompts(path):
 	A caption is one or more `>` paragraphs. A blank quoted line (`>`) starts
 	the next variant, so one row can carry several finished-image prompts; the
 	generator writes each as its own file (`<stem>.jpg`, `<stem>-2.jpg`, ...).
+	A `*Lyrics:*` anchor diverts its quoted lines to a separate song input and
+	marks that Markdown card as audio rather than image.
 	"""
 	suffix = Path(path).suffix.lower()
 	if suffix == '.js':
@@ -232,28 +234,49 @@ def read_prompts(path):
 		if line.startswith('#'):
 			current = None
 		elif line.startswith('*ID:'):
+			current.pop('lyrics_active', None)
 			value = line[4:].rstrip('*').strip()
 			if 'item_id' in current or not music.SLUG.fullmatch(value):
 				raise SystemExit(f'{path}: expected one lowercase ID for {current["target"]}')
 			current['item_id'] = value
+		elif line.startswith('*Lyrics:'):
+			if current.get('has_lyrics'):
+				raise SystemExit(f'{path}: repeated Lyrics block for {current["target"]}')
+			current['has_lyrics'] = True
+			current['lyrics_active'] = True
+			current['lyrics_parts'] = []
 		elif line.startswith('*For:'):
+			current.pop('lyrics_active', None)
 			names = [name.strip() for name in line[5:].rstrip('*').split(',')]
 			if not all(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name) for name in names):
 				raise SystemExit(f'{path}: invalid workflow stems for {current["target"]}')
 			current['blocks'].append((names, []))
 		elif line.startswith('*Style:'):
+			current.pop('lyrics_active', None)
 			current['style'] = line[7:].strip().rstrip('*').strip().rstrip('.')
 		elif line.startswith('*Aspect:'):
+			current.pop('lyrics_active', None)
 			aspect = re.search(r'(\d+:\d+)\s*·\s*([\d.]+)\s*MP', line)
 			if aspect:
 				current['aspect_ratio'] = aspect.group(1)
 				current['megapixels'] = float(aspect.group(2))
 		elif line.startswith('>'):
-			if current['blocks']:
+			if current.get('lyrics_active'):
+				current['lyrics_parts'].append(raw.lstrip()[1:].removeprefix(' '))
+			elif current['blocks']:
 				current['blocks'][-1][1].append(raw.lstrip()[1:].removeprefix(' '))
 			else:
 				current['parts'].append(line[1:].strip())
 	for item in items:
+		if item.pop('has_lyrics', False):
+			item['media'] = 'audio'
+			item['song'] = True
+			item['lyrics'] = '\n'.join(item.pop('lyrics_parts', [])).strip()
+			item['sample_id'] = Path(item['target']).stem
+			item['source_target'] = item['target']
+		else:
+			item.pop('lyrics_parts', None)
+		item.pop('lyrics_active', None)
 		item['texts'] = paragraphs(item.pop('parts'))
 		blocks = item.pop('blocks')
 		if blocks:
@@ -336,6 +359,8 @@ def texts_for(item, workflow):
 
 
 def preferred_workflows(item):
+	if item.get('song'):
+		return ('audio_yue2_text2music_api', 'audio_ace_music_flash_api')
 	if item.get('workflow_prompts'):
 		return tuple(item['workflow_prompts'])
 	return {'yue2': ('audio_yue2_text2music_api',),

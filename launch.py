@@ -302,11 +302,11 @@ def _quoted(text):
 	return '\n'.join('> ' + line if line else '>' for line in text.rstrip().splitlines())
 
 
-def append_prompt(path, category, title, target, text, workflow=None):
+def append_prompt(path, category, title, target, text, workflow=None, lyrics=None):
 	"""Append one valid Markdown prompt card and return its parsed job key.
 
-	`text` may be empty: that writes a draft card (heading only) which the
-	gallery shows in its list as an empty prompt to be filled in later.
+	`text` may be empty: that writes a draft card. `lyrics is not None` adds
+	the Markdown song anchor, including when the lyrics are currently blank.
 	"""
 	path = Path(path)
 	category, title, target, text = (str(value).strip() for value in (category, title, target, text))
@@ -329,6 +329,8 @@ def append_prompt(path, category, title, target, text, workflow=None):
 		lines.append(f'*For: {workflow}*')
 	if text:
 		lines.append(_quoted(text))
+	if lyrics is not None:
+		lines.extend(['*Lyrics:*', _quoted(lyrics)] if lyrics.strip() else ['*Lyrics:*'])
 	lines.append('')   # the blank line that separates this card from the next
 	path.parent.mkdir(parents=True, exist_ok=True)
 	path.write_text(old.rstrip() + ('\n\n' if old.strip() else '') + '\n'.join(lines), encoding='utf-8')
@@ -382,28 +384,40 @@ def _replace_span_text(lines, start, end, text, workflow=None):
 	"""
 	body = lines[start + 1:end]
 	active = None
+	lyrics_mode = False
 	regions = []
 	region_start = None
 	region_scope = None
 	for i, raw in enumerate(body):
 		line = raw.strip()
 		if line.startswith('*For:'):
+			lyrics_mode = False
 			if region_start is not None:
 				regions.append((region_start, i, region_scope))
 				region_start = None
 			active = {name.strip() for name in line[5:].rstrip('*').split(',')}
 			continue
+		if line.startswith('*Lyrics:'):
+			if region_start is not None:
+				regions.append((region_start, i, region_scope))
+				region_start = None
+			active = None
+			lyrics_mode = True
+			continue
 		if line.startswith('*Style:') or line.startswith('*Aspect:') or line.startswith('*ID:'):
+			lyrics_mode = False
 			if region_start is not None:
 				regions.append((region_start, i, region_scope))
 				region_start = None
 			continue
 		if line.startswith('>'):
-			if region_start is None:
+			if not lyrics_mode and region_start is None:
 				region_start, region_scope = i, active
 		elif region_start is not None:
 			regions.append((region_start, i, region_scope))
 			region_start = None
+		if not line.startswith('>'):
+			lyrics_mode = False
 	if region_start is not None:
 		regions.append((region_start, len(body), region_scope))
 	scope = workflow
@@ -427,6 +441,24 @@ def _replace_span_text(lines, start, end, text, workflow=None):
 	lines[start + 1:end] = body
 
 
+def _replace_span_lyrics(lines, start, end, lyrics):
+	"""Replace the dedicated *Lyrics:* anchor block, creating it if needed."""
+	body = lines[start + 1:end]
+	marker = next((i for i, line in enumerate(body) if line.strip().startswith('*Lyrics:')), None)
+	quoted = _quoted(lyrics).splitlines()
+	if marker is None:
+		if body and not body[-1].endswith(('\n', '\r')):
+			body[-1] += '\n'
+		body.extend(['*Lyrics:*\n'] + [line + '\n' for line in quoted])
+	else:
+		stop = marker + 1
+		while stop < len(body) and (body[stop].strip().startswith('>') or not body[stop].strip()):
+			stop += 1
+		ending = '\n' if body[marker].endswith('\n') else ''
+		body[marker + 1:stop] = [line + ending for line in quoted]
+	lines[start + 1:end] = body
+
+
 def replace_prompt_text(path, target, text, workflow=None):
 	"""Replace the quoted text for a card (fallback or one named model block)."""
 	path = Path(path)
@@ -444,12 +476,12 @@ def replace_prompt_text(path, target, text, workflow=None):
 
 
 def update_prompt(path, old_target, category=None, title=None, target=None,
-		text=None, workflow=None):
+		text=None, workflow=None, lyrics=None):
 	"""Rewrite one card's heading and/or quoted text in a single write.
 
 	The gallery's inline card editor saves through this: any combination
-	of the `### N · category · title → target` heading fields and the
-	prompt text, written once, parse-checked, rolled back on failure.
+	of heading fields, one prompt block, and the dedicated lyrics block is
+	written once, parse-checked, and rolled back on failure.
 	"""
 	path = Path(path)
 	original = path.read_text(encoding='utf-8')
@@ -483,6 +515,10 @@ def update_prompt(path, old_target, category=None, title=None, target=None,
 		lines[start] = f'### {match.group(1)} · {new_category} · {new_title} → `{new_target}`{ending}'
 	if text is not None:
 		_replace_span_text(lines, start, end, str(text).strip(), workflow)
+	if lyrics is not None:
+		current_target = target if target is not None else old_target
+		start, end = _find_prompt(lines, current_target)
+		_replace_span_lyrics(lines, start, end, str(lyrics).strip())
 	path.write_text(''.join(lines), encoding='utf-8')
 	try:
 		parse_prompts(path)
@@ -620,6 +656,9 @@ def parse_prompts(path):
 				slug = f"item__{item['item_id']}"
 			job = dict(item, index=index + 1, category=item['situation'],
 				slug=slug, filename=target.name, caption=text)
+			if item.get('media') == 'audio' and not item.get('genre_id'):
+				job.setdefault('sample_id', target.stem)
+				job['source_target'] = item['target']
 			if item.get('media') == 'audio' and item.get('genre_id'):
 				model = item['adapter']
 				prompt = {key: item[key] for key in ('text', 'style', 'caption', 'lyrics', 'seconds', 'duration', 'steps') if key in item}
