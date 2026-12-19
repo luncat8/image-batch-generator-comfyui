@@ -699,6 +699,308 @@ class GeneratorTests(unittest.TestCase):
 				{AUDIO_WF.stem, ACE_WF.stem})
 			self.assertTrue(all(item['lyrics'] == card['lyrics'] for item in batch_jobs))
 
+	def test_validate_item_ids_accepts_markdown_songs_without_adapter(self):
+		"""Regression: '+ song' crashed the gallery reload with
+		KeyError 'adapter' - a Markdown song has no single adapter (it
+		renders through either vocal workflow), so validation must not
+		require one, while real music-pack duplicates still fail."""
+		# the bundled template a fresh '+ song' project starts from
+		core.validate_item_ids(core.read_prompts(HERE / 'templates' / 'song.md'))
+		with tempfile.TemporaryDirectory() as directory:
+			pack = Path(directory) / 'songs.md'
+			launch.append_prompt(pack, 'songs', 'New song', 'songs/new.opus',
+				'Indie folk ballad', lyrics='[Verse 1]\nThe morning opens')
+			# the exact call the gallery makes on reload, across packs
+			jobs = launch.parse_prompts(pack)
+			core.validate_item_ids(jobs)
+			image_pack = Path(directory) / 'art.md'
+			image_pack.write_text('### 1 · art · Moon → `moon.png`\n> A moon.\n',
+				encoding='utf-8')
+			core.validate_item_ids(
+				[*launch.parse_prompts(image_pack), *jobs])
+			# a second song in the same pack (fresh stem) also validates
+			launch.append_prompt(pack, 'songs', 'Second song', 'songs/second.opus',
+				'', lyrics='')
+			core.validate_item_ids(launch.parse_prompts(pack))
+			# owners: a song maps to the vocal models only, never Stable
+			owners = launch.audio_owners({'song': launch.parse_prompts(pack)[0]})
+			sample = launch.parse_prompts(pack)[0]['sample_id']
+			kind = launch.parse_prompts(pack)[0]['type']
+			self.assertIn(('yue2', kind, sample), owners)
+			self.assertIn(('ace-music-flash', kind, sample), owners)
+			self.assertNotIn(('stable-audio', kind, sample), owners)
+		# music-pack rows keep their duplicate identity check
+		row = {'media': 'audio', 'adapter': 'yue2', 'type': 'blues',
+			'sample_id': 'main', 'target': 'blues/main.opus'}
+		with self.assertRaisesRegex(SystemExit, 'duplicate audio sample'):
+			core.validate_item_ids([dict(row), dict(row)])
+		# an adapter-less row still dedupes on type + sample
+		song = {'media': 'audio', 'type': 'New song', 'sample_id': 'new',
+			'target': 'new.opus'}
+		core.validate_item_ids([dict(song)])
+		with self.assertRaisesRegex(SystemExit, 'duplicate audio sample'):
+			core.validate_item_ids([dict(song), dict(song)])
+
+	def test_prompt_templates_cover_every_bundled_workflow(self):
+		templates = launch.prompt_templates()
+		stems = sorted(path.stem for path in (HERE / 'workflows').glob('*.json'))
+		self.assertGreaterEqual(len(stems), 10)
+		for stem in stems:
+			self.assertIn(stem, templates, f'no prompt template for {stem}')
+			self.assertTrue(templates[stem].strip(), f'empty prompt template for {stem}')
+		# the external starter is kept alongside the bundled ones
+		self.assertIn('ideogram_4.6', templates)
+
+	def test_prompt_pack_template_is_created_and_attached(self):
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			project = root / 'project.json'
+			project.write_text(json.dumps(dict(name='test', prompts=[],
+				workflows='workflows', output='out')))
+			previous = launch.PROJECT_PATH
+			try:
+				launch.use_project(project)
+				self.assertEqual(launch.existing_prompt_files(), [])
+				pack, target = launch.create_prompt_pack()
+				self.assertTrue(pack.is_file())
+				self.assertEqual(pack.name, 'prompts.md')
+				self.assertEqual([p.name for p in launch.existing_prompt_files()],
+					['prompts.md'])
+				self.assertEqual(json.loads(project.read_text())['prompts'],
+					['prompts.md'])
+				card, = launch.parse_prompts(pack)
+				self.assertEqual(card['target'], target)
+				self.assertEqual(card['texts'], [''])   # a draft: it never queues
+				self.assertIsNone(launch.caption_for(card, None))
+				# a second pack gets its own name instead of clobbering the
+				# first; targets only need to be unique within one pack
+				other, other_target = launch.create_prompt_pack()
+				self.assertNotEqual(other, pack)
+				other_card, = launch.parse_prompts(other)
+				self.assertEqual(other_card['target'], other_target)
+				self.assertEqual(json.loads(project.read_text())['prompts'],
+					['prompts.md', 'prompts-2.md'])
+			finally:
+				launch.use_project(previous)
+
+	def test_create_prompt_pack_recreates_a_deleted_listed_pack(self):
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			project = root / 'project.json'
+			project.write_text(json.dumps(dict(name='test', prompts=['gone.md'],
+				workflows='workflows', output='out')))
+			previous = launch.PROJECT_PATH
+			try:
+				launch.use_project(project)
+				# a listed-but-missing pack is skipped, not fatal
+				self.assertEqual(launch.existing_prompt_files(), [])
+				before = project.read_text()
+				pack, target = launch.create_prompt_pack()
+				self.assertEqual(pack, root / 'gone.md')   # where the project points
+				self.assertEqual(project.read_text(), before)   # config stays true
+				card, = launch.parse_prompts(pack)
+				self.assertEqual(card['target'], target)
+				# the recreated pack accepts a normal append after the example card
+				launch.append_prompt(pack, 'drafts', 'Moon', 'moon.png', 'A bright moon.')
+				self.assertEqual([item['target'] for item in launch.parse_prompts(pack)],
+					[target, 'moon.png'])
+			finally:
+				launch.use_project(previous)
+
+	def test_song_pack_template_marks_the_card_as_a_song(self):
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			project = root / 'project.json'
+			project.write_text(json.dumps(dict(name='test', prompts=[],
+				workflows='workflows', output='out')))
+			previous = launch.PROJECT_PATH
+			try:
+				launch.use_project(project)
+				pack, target = launch.create_prompt_pack(kind='song')
+				card, = launch.parse_prompts(pack)
+				self.assertTrue(card['song'])
+				self.assertEqual(card['media'], 'audio')
+				self.assertEqual(card['target'], target)
+				self.assertEqual(card['lyrics'], '')
+				self.assertEqual(launch.proposed_for(card),
+					('audio_yue2_text2music_api', 'audio_ace_music_flash_api'))
+				# the editor's save path: music prompt and lyrics land in the card
+				launch.update_prompt(pack, target,
+					text='Indie folk ballad, intimate alto vocal, guitar.',
+					lyrics=launch.lyrics_update(card, '[Chorus]\nWe start again'))
+				card, = launch.parse_prompts(pack)
+				self.assertEqual(card['caption'],
+					'Indie folk ballad, intimate alto vocal, guitar.')
+				self.assertEqual(card['lyrics'], '[Chorus]\nWe start again')
+				# an emptied field on a song keeps the anchor, so it stays a song
+				launch.update_prompt(pack, target, lyrics=launch.lyrics_update(card, ''))
+				card, = launch.parse_prompts(pack)
+				self.assertTrue(card['song'])
+				self.assertEqual(card['lyrics'], '')
+			finally:
+				launch.use_project(previous)
+
+	def test_lyrics_update_never_anchors_an_instrumental_card(self):
+		self.assertIsNone(launch.lyrics_update({}, None))
+		self.assertIsNone(launch.lyrics_update({}, ''))
+		self.assertIsNone(launch.lyrics_update({'song': True}, None))
+		self.assertEqual(launch.lyrics_update({'song': True}, ''), '')
+		self.assertEqual(launch.lyrics_update({}, '  [Verse]\nLine  '), '[Verse]\nLine')
+		with tempfile.TemporaryDirectory() as directory:
+			pack = Path(directory) / 'plain.md'
+			pack.write_text('### 1 · art · Moon → `moon.png`\n> A small moon.\n',
+				encoding='utf-8')
+			card, = launch.parse_prompts(pack)
+			# saving through an untouched lyrics field changes nothing
+			launch.update_prompt(pack, 'moon.png', text='A blue moon',
+				lyrics=launch.lyrics_update(card, ''))
+			self.assertNotIn('*Lyrics:*', pack.read_text())
+			self.assertNotIn('song', launch.parse_prompts(pack)[0])
+			# real lyrics do turn the card into a song
+			launch.update_prompt(pack, 'moon.png',
+				lyrics=launch.lyrics_update(card, '[Chorus]\nAgain'))
+			card, = launch.parse_prompts(pack)
+			self.assertTrue(card['song'])
+			self.assertEqual(card['lyrics'], '[Chorus]\nAgain')
+
+	def test_song_skill_text_keeps_the_body_and_drops_front_matter(self):
+		text = launch.song_skill_text()
+		self.assertTrue(text.startswith('# Songwriting'))
+		self.assertIn('section labels', text)
+		self.assertNotIn('name: songwriting', text)
+		self.assertFalse(text.startswith('---'))
+		# a trimmed checkout still copies a usable instruction
+		fallback = launch.song_skill_text(Path('/nonexistent/skill.md'))
+		self.assertIn('section', fallback)
+		self.assertIn('music prompt', fallback)
+
+	def test_song_llm_prompt_embeds_skill_fields_and_return_format(self):
+		message = launch.song_llm_prompt(
+			'Indie folk ballad, intimate alto vocal',
+			'[Chorus]\nWe start again', scope='yue2')
+		self.assertIn('Songwriting for AI music generation', message)
+		self.assertIn('Indie folk ballad, intimate alto vocal', message)
+		self.assertIn('[Chorus]\nWe start again', message)
+		self.assertIn('block "yue2"', message)
+		self.assertIn('MUSIC PROMPT', message)
+		self.assertIn('FORMATTED LYRICS', message)
+		# an empty card still copies a usable message, never a crash
+		empty = launch.song_llm_prompt()
+		self.assertIn('(empty)', empty)
+		self.assertIn('(none supplied)', empty)
+
+	def test_split_song_answer_reads_only_the_sections_supplied(self):
+		cases = [
+			('MUSIC PROMPT\nbright jazz\n\nFORMATTED LYRICS\n[Chorus]\nhey',
+			 ('bright jazz', '[Chorus]\nhey')),
+			('**MUSIC PROMPT:**\nbright jazz\n\n**FORMATTED LYRICS:**\n[Verse]\nhey',
+			 ('bright jazz', '[Verse]\nhey')),
+			('MUSIC PROMPT: only prompt here', ('only prompt here', None)),
+			('## FORMATTED LYRICS\nlyric line', (None, 'lyric line')),
+			('```\nMUSIC PROMPT\nfenced prompt\n\nFORMATTED LYRICS\nfenced\n```',
+			 ('fenced prompt', 'fenced')),
+			('1) MUSIC PROMPT\nnum prompt\n2) FORMATTED LYRICS\nnum lyric',
+			 ('num prompt', 'num lyric')),
+			('plain prose about music prompts', (None, None)),
+			('', (None, None)),
+		]
+		for answer, expected in cases:
+			self.assertEqual(launch.split_song_answer(answer), expected, answer)
+		# empty sections never wipe the field they would fill
+		self.assertEqual(launch.split_song_answer(
+			'MUSIC PROMPT\n\nFORMATTED LYRICS\n'), (None, None))
+		# the copied instruction is not an answer: its own return-format
+		# example must never parse into the fields
+		self.assertEqual(launch.split_song_answer(
+			launch.song_llm_prompt('jazz', 'la')), (None, None))
+
+	def test_job_llm_prompt_picks_related_skills_for_each_card_kind(self):
+		# a song: music prompt + lyrics + songwriting (never Stable Audio)
+		song = {'media': 'audio', 'song': True, 'target': 'songs/new.opus',
+			'caption': 'Indie folk ballad', 'lyrics': '[Chorus]\nWe start again'}
+		message = launch.job_llm_prompt(song)
+		self.assertIn('SONGWRITING SKILL', message)
+		self.assertIn('Indie folk ballad', message)
+		self.assertIn('[Chorus]\nWe start again', message)
+		self.assertIn('FORMATTED LYRICS', message)
+		# editing one vocal block adds that model's skill alongside
+		message = launch.job_llm_prompt(song, text='new style',
+			lyrics='raw words', workflow='audio_yue2_text2music_api')
+		self.assertIn('SONGWRITING SKILL', message)
+		self.assertIn('YUE2-MUSIC SKILL', message)
+		self.assertIn('raw words', message)
+		# an instrumental card: its model's skill, no songwriting/lyrics
+		audio = {'media': 'audio', 'adapter': 'stable-audio',
+			'target': 'cues/whoosh.flac', 'caption': 'A soft whoosh.'}
+		message = launch.job_llm_prompt(audio)
+		self.assertIn('STABLE-AUDIO-3 SKILL', message)
+		self.assertNotIn('SONGWRITING SKILL', message)
+		self.assertNotIn('SOURCE LYRICS', message)
+		self.assertIn('MUSIC PROMPT', message)
+		# an image card: the skills of its *For:* blocks (here also seamless)
+		image = {'target': 'moon.png',
+			'workflow_prompts': {'image_moss_image_seamless_t2i': 'a moon'},
+			'fallback_texts': ['a moon over the sea'], 'texts': ['a moon over the sea'],
+			'caption': 'a moon over the sea'}
+		message = launch.job_llm_prompt(image)
+		self.assertIn('MOSS-IMAGE SKILL', message)
+		self.assertIn('SEAMLESS-TEXTURES SKILL', message)
+		self.assertIn('a moon over the sea', message)
+		self.assertIn('\nPROMPT\n<the improved prompt>', message)
+		# one named block being edited: only that model's skill
+		message = launch.job_llm_prompt(image, text='edited block',
+			workflow='image_moss_image_seamless_t2i')
+		self.assertIn('MOSS-IMAGE SKILL', message)
+		# a card with no model hint still copies a usable generic message
+		message = launch.job_llm_prompt({'target': 'x.png', 'caption': 'plain'})
+		self.assertIn('PROMPT SKILL', message)
+		self.assertIn('plain', message)
+		self.assertEqual(launch.split_llm_answer(message), (None, None))
+
+	def test_split_llm_answer_reads_generic_prompt_sections(self):
+		cases = [
+			('PROMPT\nbright poster, ink wash', ('bright poster, ink wash', None)),
+			('**PROMPT:**\nbright poster', ('bright poster', None)),
+			('IMPROVED PROMPT\nbetter text', ('better text', None)),
+			('PROMPT: inline prompt', ('inline prompt', None)),
+			('LYRICS\n[Chorus]\nhey', (None, '[Chorus]\nhey')),
+			('MUSIC PROMPT\njazz\n\nLYRICS\nla\nla', ('jazz', 'la\nla')),
+		]
+		for answer, expected in cases:
+			self.assertEqual(launch.split_llm_answer(answer), expected, answer)
+			self.assertEqual(launch.split_song_answer(answer), expected, answer)
+		# an empty generic section never wipes the field it would fill
+		self.assertEqual(launch.split_llm_answer('PROMPT\n\n'), (None, None))
+
+	def test_gallery_copy_prompt_skill_button_is_on_every_card(self):
+		"""Regression: the button used to exist only on audio cards (in a
+		crowded right-aligned footer corner and the editor's lyrics row),
+		so image prompts had no copy-with-skill at all and a new song's
+		editor never even opened after the validation crash."""
+		source = (HERE / 'gallery.py').read_text(encoding='utf-8')
+		footer = source.split('# ---- footer buttons')[1].split('def _toggle')[0]
+		self.assertIn('"Copy prompt + skill"', footer)
+		self.assertNotIn('AUDIO_EXTS', footer)   # not gated on audio cards
+		self.assertIn('copy_prompt_for_llm', footer)
+		# the editor's LLM row is unconditional and reloads unsaved fields
+		self.assertIn('def _copy_prompt_for_llm', source)
+		self.assertIn('def _paste_llm_answer', source)
+		editor = source.split('def start_edit')[1].split('def _copy_prompt_for_llm')[0]
+		self.assertIn('"Copy prompt + skill"', editor)
+		self.assertIn('"Paste LLM result"', editor)
+		# the LLM row is built before (and outside) the audio-only
+		# lyrics-field condition below it
+		lyrics_if = editor.index('the lyrics field belongs under the main prompt')
+		self.assertLess(editor.index('llm_row = tk.Frame'), lyrics_if)
+
+	def test_gallery_parses_prompts_through_launch_not_a_bare_core(self):
+		"""gallery.py imports launch only: a bare `core.` in a callback
+		raises NameError the moment the button is pressed (the reported
+		'+ song' crash), so every engine call must go through launch.core."""
+		import re
+		source = (HERE / 'gallery.py').read_text(encoding='utf-8')
+		self.assertEqual(re.findall(r'(?<![\w.])core\.', source), [])
+
 	def test_attach_files_updates_project_and_rejects_duplicate_item_id(self):
 		with tempfile.TemporaryDirectory() as directory:
 			root = Path(directory)

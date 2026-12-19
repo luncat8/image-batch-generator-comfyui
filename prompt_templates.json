@@ -4,6 +4,62 @@
     "ideogram_4.6": {
       "label": "Ideogram 4.6 · structured JSON",
       "text": "{\n  \"subject\": \"Describe the main subject and its defining features\",\n  \"action\": \"Describe what is happening\",\n  \"setting\": \"Describe the location and background\",\n  \"composition\": \"Specify framing, viewpoint, and placement\",\n  \"lighting\": \"Specify light source, direction, and quality\",\n  \"style\": \"Specify the visual medium and aesthetic\",\n  \"color_palette\": \"Specify the dominant colors\",\n  \"details\": \"Add important materials, textures, and small details\",\n  \"text\": \"Exact visible lettering, if any; otherwise none\",\n  \"negative_prompt\": \"Unwanted elements to avoid\"\n}"
+    },
+    "image_krea2_turbo_t2i_int8": {
+      "label": "Krea 2 Turbo · prose",
+      "text": "A photograph of <subject> <action> in <setting>. <Light direction and quality>, <materials and surface detail>, <mood>. Shot on <lens and aperture>, <depth of field>. <Any on-image text, quoted and placed, or omit this sentence>."
+    },
+    "image_minimax_h3_image_t2i": {
+      "label": "MiniMax-H3-Image · finished-image description",
+      "text": "<Poster, product shot, UI mockup, or scene> of <subject>. Layout: <where each element sits, in reading order>. Style through visible detail: <colour, material, light, texture>. Words on the image: \"<exact string>\" <placed where, at what size hierarchy>, or: The image contains no text."
+    },
+    "image_moss_image_t2i": {
+      "label": "MOSS-Image · finished-image caption",
+      "text": "A finished image of <subject> in <setting>, <action>, lit by <light>, in a <style> style. Layout in words: <where each element sits, in reading order>. Text: \"<exact line 1>\" <where it sits>, \"<exact line 2>\" <where it sits>, or: the image carries no text. <Mood and production notes; for the seamless graphs add: edges wrap, no borders, no labels>."
+    },
+    "image_moss_image_base_t2i": {
+      "label": "MOSS-Image Base · finished-image caption",
+      "text": "A finished image of <subject> in <setting>, <action>, lit by <light>, in a <style> style. Layout in words: <where each element sits, in reading order>. Text: \"<exact line 1>\" <where it sits>, \"<exact line 2>\" <where it sits>, or: the image carries no text. <Mood and production notes; for the seamless graphs add: edges wrap, no borders, no labels>."
+    },
+    "image_moss_image_seamless_t2i": {
+      "label": "MOSS-Image seamless · tileable caption",
+      "text": "A finished image of <subject> in <setting>, <action>, lit by <light>, in a <style> style. Layout in words: <where each element sits, in reading order>. Text: \"<exact line 1>\" <where it sits>, \"<exact line 2>\" <where it sits>, or: the image carries no text. <Mood and production notes; for the seamless graphs add: edges wrap, no borders, no labels>."
+    },
+    "image_moss_image_tile_control_seamless": {
+      "label": "MOSS-Image tile control · tileable caption",
+      "text": "A finished image of <subject> in <setting>, <action>, lit by <light>, in a <style> style. Layout in words: <where each element sits, in reading order>. Text: \"<exact line 1>\" <where it sits>, \"<exact line 2>\" <where it sits>, or: the image carries no text. <Mood and production notes; for the seamless graphs add: edges wrap, no borders, no labels>."
+    },
+    "image_qwen_image_2_1_t2i": {
+      "label": "Qwen-Image 2.1 · five slots",
+      "text": "<Artifact type, e.g. a letterpress poster>. <Subject and scene in complete sentences>. Words: \"<exact string>\" <position, size hierarchy, lettering style>. Typography and colour: <per string>. Camera, light and finish: <…>."
+    },
+    "image_sensenova_u16_t2i": {
+      "label": "SenseNova U1.6 · long description",
+      "text": "A <type> of <subject>, <layout in reading order>, <materials and light>. Title: \"<exact words>\" across the top; <further quoted strings with their positions>. <Film stock and lens for photography, or illustration medium>. <What must stay out of the frame, stated positively>."
+    },
+    "image_z_image_turbo": {
+      "label": "Z-Image Turbo · concise prose",
+      "text": "<Medium> of <subject> <action> in <setting>; <light direction and palette>; <style and mood>; <composition and camera angle>. <Quoted on-image text with its placement, or omit this sentence>."
+    },
+    "image_z_image_turbo_seamless_t2i": {
+      "label": "Z-Image Turbo seamless · tileable prose",
+      "text": "<Medium> of <subject> <action> in <setting>; <light direction and palette>; <style and mood>; <composition and camera angle>. <Quoted on-image text with its placement, or omit this sentence>."
+    },
+    "video_minimax_pika_h3_flex_t2v_api": {
+      "label": "Pika H3 Flex · shot description",
+      "text": "<Camera move and shot type> of <subject> <action> in <setting>. <Light, palette and style>. The motion: <what changes over the clip, start to finish>. <Quoted on-screen text with placement, or: no text>."
+    },
+    "audio_yue2_text2music_api": {
+      "label": "YuE2 · style",
+      "text": "<Genre and subgenre>, <tempo and groove>, <core instruments>, <vocal character and language if sung>, <mood and energy arc>, <production notes>. Describe the sound, not an artist; avoid contradictory cues. Sung words go in the lyrics field, not here."
+    },
+    "audio_ace_music_flash_api": {
+      "label": "ACE Music Flash · caption",
+      "text": "A <genre> track with <voice: gender, register, manner, language>, carried by <instruments>, <mood and how the energy changes>, <production: lo-fi, wide mix, vinyl crackle…>. A sentence or two of concrete detail is enough; the lyrics go in the lyrics field."
+    },
+    "audio_stable_audio_3_medium_api": {
+      "label": "Stable Audio 3 · TrackType prompt",
+      "text": "TrackType: Music, Genre: <genre>, VocalType: Instrumental. <What is audible: instrumentation, groove, tempo, mood, how it ends>. Length: <n> seconds."
     }
   }
 }

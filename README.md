@@ -49,6 +49,7 @@ tools/tile_check.py  repeat a texture 3x3, measure its wrap seams (stdlib only)
 test_generator.py  offline regression suite (python -m unittest test_generator)
 new_project.py     create a new project skeleton
 workflows/         shared ComfyUI API-format graphs (add once, use everywhere)
+templates/         pack templates a new prompt file is created from (prompts.md, song.md)
 projects/          one <game>.json + <game>/prompts.md per game
 output/            git-ignored renders, state.toml, per-game manifests
 ```
@@ -180,12 +181,20 @@ JSON for the session (persisted in `projects.json`, git-ignored).
 
 Prompts are edited **in the list, never in a separate window**: `Edit prompt`
 (or a double-click on the caption) opens the card's own form — category,
-title, target and the prompt text — and `Save` writes it back to the Markdown
-pack in one parse-checked write. The **+** button beside each file in the
-Prompt files list appends an **empty prompt** to that exact file, reveals it
-and opens its editor; `+ prompt` in the toolbar does the same through a file
-chooser, and `+ from template` appends the selected model's default prompt
-from `prompt_templates.json` (first checked workflow that has one wins). The
+title, target, the prompt text and, for songs, the lyrics field below it —
+and `Save` writes it back to the Markdown pack in one parse-checked write.
+The **+** button beside each file in the Prompt files list appends an
+**empty prompt** to that exact file, reveals it and opens its editor;
+`+ prompt` in the toolbar does the same through a file chooser, and
+`+ from template` appends the selected model's default prompt from
+`prompt_templates.json` (first checked workflow that has one wins; every
+bundled workflow ships a starter, and when none matches the flow still
+adds an empty prompt rather than refusing). Adding a prompt is never
+blocked by a missing file: a project without a Markdown pack gets one
+created from [`templates/`](templates/) (`prompts.md`, or `song.md` for
+`+ song`) and attached to the project JSON — no "add a Markdown file
+first" step — and a pack the project lists but that was deleted is
+recreated from the same template the next time a prompt is added. The
 small `◎` button on a prompt selects its suggested workflow(s); the same `◎`
 beside a file in the Prompt files list selects the suggested workflow(s) for
 every prompt in that file at once. Selecting a card with ↑ / ↓ highlights its
@@ -277,7 +286,7 @@ python3 comfy_queue.py --prompts music-tree \
 
 ACE packs carry their own `ace` block (`caption`, optional `lyrics`, optional `duration` in seconds up to 600); without one, the fallback block's text becomes the caption and the graph's 120 s duration applies. Prompt-writing rules are in [`skills/ace-music-flash/SKILL.md`](skills/ace-music-flash/SKILL.md).
 
-**Song prompts in the gallery.** Use `+ song` to add a Markdown card with separate music-prompt and lyrics fields. Its `*Lyrics:*` anchor marks the card as a song; the bundled YuE2 and ACE workflows expose the `##lyrics` node anchor and receive the lyrics independently from the style/caption. Song cards only queue to lyrics-capable YuE2 and ACE workflows (not Stable Audio). In the inline editor, **Copy song-writing prompt** copies an instruction with your current prompt and lyrics for an LLM to format and improve; paste its two labeled results back into the respective fields, then queue. The focused [`songwriting skill`](skills/songwriting/SKILL.md) covers vocal songs separately from instrumental and SFX prompts.
+**Song prompts in the gallery.** Use `+ song` to add a Markdown card with separate music-prompt and lyrics fields (on a project with no pack yet it creates one from [`templates/song.md`](templates/song.md)). Its `*Lyrics:*` anchor marks the card as a song; the bundled YuE2 and ACE workflows expose the `##lyrics` node anchor and receive the lyrics independently from the style/caption. Song cards only queue to lyrics-capable YuE2 and ACE workflows (not Stable Audio) — if neither is enabled the queue says so instead of failing silently. The lyrics anchor is written only when the field has text or the card is already a song, so saving never converts a card by accident. Every card — song, instrumental, image, or video — carries a **Copy prompt + skill** button in its footer, and the inline editor carries the same pair of buttons (right under the prompt field, above the lyrics field on a song) for **every** card, not only audio ones. It copies the current prompt text — for a song, the music prompt and the lyrics together, read from the unsaved editor fields when you copy there — plus the related skill file(s) from [`skills/`](skills/README.md) (the songwriting skill, and a vocal model's skill too when you are editing its block; an instrumental card's model skill; an image card's workflow skills from its *For:* blocks) as one paste-ready message, so the LLM needs no repo context to improve them. Paste that message into any LLM, then press **Paste LLM result** in the editor to drop the answer's labeled sections — `MUSIC PROMPT` and/or `FORMATTED LYRICS` for a song, `MUSIC PROMPT` for instrumental audio, `PROMPT` otherwise — straight back into the same fields (only the sections the answer carries are written), check them, Ctrl+Enter to save, and queue. The focused songwriting skill covers vocal songs separately from instrumental and SFX prompts.
 
 When the Music Tree checkout sits next to this repo under the same parent directory, it is detected automatically: `--prompts music-tree` resolves to its `js/prompts.js`, `--prompts music-tree/stable-audio` to the per-model export, and the shipped `projects/music-tree.json` (which leaves `prompts` empty) picks the pack up without any flag. The desktop gallery (and the `launch.py` batch it runs) lists that checkout's two per-model packs (`stable-audio.js`, `yue2.js`) as separate prompt files, each with a `◎` button that selects its own proposed workflow for every prompt in the file. Two sibling `const` arrays are paired per `genre_id`/`sample_id` into the composed form.
 

@@ -315,6 +315,16 @@ class PromptCard(tk.Frame):
 				"finished images drop into this card automatically")
 		app.mkbtn(foot, "Copy caption", lambda: app.copy_caption(key)).pack(
 			side="left", padx=(6, 0))
+		# on every card, in the main action cluster - not only audio ones
+		# tucked at the far right, where it was easy to miss: the copied
+		# message carries the related skill(s), plus lyrics for a song
+		llm_btn = app.mkbtn(foot, "Copy prompt + skill",
+			lambda: app.copy_prompt_for_llm(key))
+		llm_btn.pack(side="left", padx=(6, 0))
+		Tooltip(llm_btn,
+			"copy this card's prompt, the related skill(s), and (for a song)\n"
+			"its lyrics as one message for an LLM - paste the answer back\n"
+			"with 'Paste LLM result' in the editor")
 		app.mkbtn(foot, "Edit prompt", lambda: app.edit_prompt(key)).pack(
 			side="left", padx=(6, 0))
 		up_btn = app.mkbtn(foot, "↑", lambda: app.move_prompt(key, -1), width=3)
@@ -369,8 +379,9 @@ class PromptCard(tk.Frame):
 	def meta_text(self):
 		job = self.job
 		if job.get("media") == "audio":
-			models = ", ".join(job.get("model_prompts", {})) or job.get("adapter", "audio")
-			return f"Audio · {models} · {job['sample_id']}"
+			models = ", ".join(job.get("model_prompts", {})) or job.get("adapter")
+			label = "Song" if job.get("song") else "Audio"
+			return " · ".join(part for part in (label, models, job.get("sample_id")) if part)
 		return f"{job['aspect_ratio']}  ·  {job['megapixels']} MP  ·  target {job['filename']}"
 
 	def refresh_content(self):
@@ -459,18 +470,42 @@ class PromptCard(tk.Frame):
 		self.e_text.pack(side="left", fill="both", expand=True)
 		scroll.pack(side="right", fill="y")
 		self.e_text.insert("1.0", self._scope_text(self._scope))
+		# the LLM round trip, for every card and right under the prompt it
+		# improves (above the lyrics field on a song): copy takes the
+		# unsaved field text plus the related skill(s), paste writes the
+		# answer's labeled sections back into the same fields. It used to
+		# live only in the lyrics header of audio cards, so image prompts
+		# had no way back in and a new song's buttons were easy to miss
+		llm_row = tk.Frame(ed, bg=bg)
+		llm_row.pack(fill="x", padx=8, pady=(2, 0))
+		tk.Label(llm_row, text="improve with an LLM:", bg=bg, fg=FAINT,
+			 font=F(7)).pack(side="left", padx=(0, 6))
+		copy_llm = self.app.mkbtn(llm_row, "Copy prompt + skill",
+			lambda: self._copy_prompt_for_llm())
+		copy_llm.pack(side="left")
+		Tooltip(copy_llm,
+			"copy the prompt above (and the lyrics below, on a song) with\n"
+			"the related skill(s) as one message - paste it to an LLM,\n"
+			"then paste the answer back with 'Paste LLM result'")
+		paste_llm = self.app.mkbtn(llm_row, "Paste LLM result",
+			lambda: self._paste_llm_answer())
+		paste_llm.pack(side="left", padx=(6, 0))
+		Tooltip(paste_llm,
+			"fill the prompt (and lyrics, on a song) from the clipboard's\n"
+			"PROMPT / MUSIC PROMPT and/or FORMATTED LYRICS answer,\n"
+			"then Ctrl+Enter to save")
 		self.e_lyrics = None
-		if job.get("media") == "audio":
+		# the lyrics field belongs under the main prompt for every song:
+		# a card already marked by the *Lyrics:* anchor, and any card
+		# whose target is an audio file (typing lyrics turns it into one)
+		if (job.get("media") == "audio"
+				or Path(job.get("target", "")).suffix.lower() in launch.core.music.AUDIO_EXTS):
 			lyrics_box = tk.Frame(ed, bg=bg)
 			lyrics_box.pack(fill="both", expand=True, padx=8, pady=(4, 2))
 			lyrics_head = tk.Frame(lyrics_box, bg=bg)
 			lyrics_head.pack(fill="x")
 			tk.Label(lyrics_head, text="lyrics", bg=bg, fg=FAINT,
-					 font=F(7)).pack(side="left")
-			copy_song = self.app.mkbtn(lyrics_head, "Copy song-writing prompt",
-				lambda: self._copy_song_prompt())
-			copy_song.pack(side="right")
-			Tooltip(copy_song, "Copy an instruction for an LLM to format these lyrics and improve the music prompt")
+				 font=F(7)).pack(side="left")
 			self.e_lyrics = tk.Text(lyrics_box, wrap="word", bg=BG, fg=FG,
 				insertbackground=FG, font=F(9), relief="flat", undo=True,
 				padx=8, pady=6, height=6)
@@ -502,25 +537,75 @@ class PromptCard(tk.Frame):
 		self.e_text.focus_set()
 		return True
 
-	def _copy_song_prompt(self):
-		"""Copy an LLM task that returns reusable song caption and lyrics."""
-		music_prompt = self.e_text.get("1.0", "end-1c").strip()
-		lyrics = self.e_lyrics.get("1.0", "end-1c").strip() if self.e_lyrics else ""
-		instruction = (
-			"Improve this song-generation prompt and format the supplied lyrics for an AI music model. "
-			"Preserve the writer's meaning, language, distinctive wording, and intent; do not invent new verses. "
-			"Format lyrics with clear section tags such as [Verse 1], [Pre-Chorus], [Chorus], [Bridge], and [Outro], "
-			"retain line breaks, and put only sung words and section/brief vocal arrangement tags in the lyrics. "
-			"Improve the music prompt with concrete genre, vocal character and language, instruments, groove, mood, "
-			"arrangement, and production details; keep it concise and avoid contradictory cues. "
-			"Return exactly two labeled sections: MUSIC PROMPT and FORMATTED LYRICS. "
-			"Return only the MUSIC PROMPT if no lyrics were supplied.\n\n"
-			f"CURRENT MUSIC PROMPT:\n{music_prompt or '(none supplied)'}\n\n"
-			f"SOURCE LYRICS:\n{lyrics or '(none supplied)'}"
-		)
+	def _copy_prompt_for_llm(self):
+		"""Copy the editor's unsaved prompt (+ lyrics) with its skill(s).
+
+		Reads the fields as they are now, so the round trip works before
+		anything is saved: type or paste raw lyrics, copy, improve with
+		an LLM, paste back, then Ctrl+Enter. The message embeds the
+		related skill file(s) so the LLM needs no repo context, and asks
+		for the labeled sections _paste_llm_answer() writes back.
+		"""
+		text = self.e_text.get("1.0", "end-1c").strip()
+		lyrics = (self.e_lyrics.get("1.0", "end-1c").strip()
+			if self.e_lyrics is not None else None)
+		message = launch.job_llm_prompt(self.job, text=text, lyrics=lyrics,
+			scope=self._scope)
 		self.app.clipboard_clear()
-		self.app.clipboard_append(instruction)
-		self.app.status("copied song-writing prompt - paste it into your LLM")
+		self.app.clipboard_append(message)
+		what = "prompt + lyrics + songwriting skill" if lyrics is not None else (
+			"prompt + related skill")
+		self.app.status(f"copied {what} - paste it into an LLM, then "
+			"'Paste LLM result' here and Ctrl+Enter to save")
+
+	def _copy_song_prompt(self):
+		"""_copy_prompt_for_llm() under its original song-only name."""
+		return self._copy_prompt_for_llm()
+
+	def _paste_llm_answer(self, _event=None):
+		"""Fill the prompt (and lyrics) fields from the clipboard answer.
+
+		Only the sections the answer actually carries are written, so a
+		lyrics-only or prompt-only reply never clears the other field.
+		A lyrics section on a card with no lyrics field is reported, not
+		silently dropped.
+		"""
+		try:
+			answer = self.app.clipboard_get()
+		except tk.TclError:
+			answer = ""
+		prompt, lyrics = launch.split_llm_answer(answer)
+		if prompt is None and lyrics is None:
+			messagebox.showinfo("No prompt sections found",
+				"Copy the LLM's answer first - it must contain a PROMPT or\n"
+				"MUSIC PROMPT section, and/or a FORMATTED LYRICS section.", parent=self.app)
+			return "break"
+		filled = []
+		if prompt is not None:
+			self.e_text.delete("1.0", "end")
+			self.e_text.insert("1.0", prompt)
+			filled.append("prompt")
+		ignored_lyrics = False
+		if lyrics is not None and self.e_lyrics is not None:
+			self.e_lyrics.delete("1.0", "end")
+			self.e_lyrics.insert("1.0", lyrics)
+			filled.append("lyrics")
+		elif lyrics is not None:
+			ignored_lyrics = True
+		note = ""
+		if ignored_lyrics:
+			note = (" - the answer's lyrics were ignored: this card has no "
+				"lyrics field (use a song/audio card for those)")
+		if filled:
+			self.app.status("pasted " + " and ".join(filled) +
+				" from the LLM answer - check the fields, then Ctrl+Enter to save" + note)
+		else:
+			self.app.status("nothing pasted" + note)
+		return "break"
+
+	def _paste_song_answer(self, _event=None):
+		"""_paste_llm_answer() under its original song-only name."""
+		return self._paste_llm_answer(_event)
 
 	def _scope_changed(self, *_args):
 		new = self._scope_var.get()
@@ -584,9 +669,10 @@ class PromptCard(tk.Frame):
 		old_target = self.job["target"]
 		try:
 			launch.update_prompt(path, old_target, category=category, title=title,
-								 target=target, text=text, workflow=workflow,
-								 lyrics=(self.e_lyrics.get("1.0", "end-1c").strip()
-									 if self.e_lyrics is not None else None))
+							 target=target, text=text, workflow=workflow,
+							 lyrics=launch.lyrics_update(self.job,
+								 self.e_lyrics.get("1.0", "end-1c").strip()
+								 if self.e_lyrics is not None else None))
 		except (SystemExit, OSError, ValueError) as error:
 			messagebox.showerror("Could not save prompt", str(error), parent=app)
 			return "break"
@@ -1283,8 +1369,13 @@ class App(tk.Tk):
 	# ============================================================ project
 	def _load_project_files(self):
 		"""Read what the project names: its prompt markdown, its workflows and
-		the job table they produce - the list the cards and the sidebar show."""
-		paths = launch.find_prompt_mds()
+		the job table they produce - the list the cards and the sidebar show.
+
+		Only packs that are present on disk are read: a deleted file is
+		skipped, not fatal, and the add-prompt flow recreates a Markdown
+		pack from its template when the user wants a new prompt.
+		"""
+		paths = launch.existing_prompt_files()
 		parsed = {path: launch.parse_prompts(path) for path in paths}
 		launch.core.validate_item_ids(job for jobs in parsed.values() for job in jobs)
 		self.md_paths = paths
@@ -1539,10 +1630,10 @@ class App(tk.Tk):
 		self.mkbtn(row, "select all", self.select_all_prompts).pack(side="left")
 		self.mkbtn(row, "deselect all", self.clear_all_prompts).pack(side="left", padx=(4, 0))
 		if not self.md_paths:
-			tk.Label(box, text="none found - drop a prompts *.md with "
-					 "### N · category · slug -> `file` headings",
-					 bg=PANEL, fg=FAINT, font=F9, wraplength=240,
-					 justify="left").pack(anchor="w")
+			tk.Label(box, text="none yet - '+ prompt' or '+ song' creates the "
+				 "pack from templates/ for you",
+				 bg=PANEL, fg=FAINT, font=F9, wraplength=240,
+				 justify="left").pack(anchor="w")
 		for p in self.md_paths:
 			row = tk.Frame(box, bg=PANEL)
 			row.pack(fill="x", anchor="w")
@@ -2176,7 +2267,10 @@ class App(tk.Tk):
 				self.sync_cards()
 				self.update_pending_label()
 		else:
-			message = first_err or "No enabled workflow accepts this prompt and media type."
+			message = first_err or (
+				"song prompts queue to lyrics-capable workflows (YuE2 or ACE) - "
+				"enable one in the Workflows sidebar" if job.get("song") else
+				"No enabled workflow accepts this prompt and media type.")
 			if issues is not None:
 				issues.append(message)
 			elif first_err:
@@ -2241,6 +2335,31 @@ class App(tk.Tk):
 		self.clipboard_append(job["caption"])
 		self.status(f"caption of '{job['slug']}' copied to clipboard")
 
+	def copy_prompt_for_llm(self, key):
+		"""Copy a saved card's prompt + related skill(s), editor or not.
+
+		The card-footer twin of the editor's "Copy prompt + skill": the
+		same paste-ready message (plus lyrics for a song), built by
+		launch.job_llm_prompt from what the file already holds, so any
+		card - image, instrumental, or song - can be improved without
+		opening the form first.
+		"""
+		job = self.jobs.get(key)
+		if not job:
+			return
+		self.clipboard_clear()
+		self.clipboard_append(launch.job_llm_prompt(job))
+		if Path(self.job_md.get(key, "")).suffix.lower() == ".md":
+			tail = "then open the editor and use 'Paste LLM result'"
+		else:
+			tail = ("paste the improved sections back into its pack file "
+				"(in-place editing is for Markdown packs)")
+		self.status("copied prompt + related skill - paste it into an LLM, " + tail)
+
+	def copy_song_for_llm(self, key):
+		"""copy_prompt_for_llm() under its original song-only name."""
+		return self.copy_prompt_for_llm(key)
+
 	# ============================================================= batch run
 
 	def set_all_jobs(self, value):
@@ -2260,19 +2379,30 @@ class App(tk.Tk):
 		self.status(f'{"checked" if value else "unchecked"} {len(self.job_order)} prompt(s)' +
 			('' if changed else ' (already set)'))
 
-	def _pick_prompt_file(self):
-		"""Which Markdown pack a new prompt belongs to; None = cancelled.
+	def _pick_prompt_file(self, kind='prompt'):
+		"""Which Markdown pack a new prompt belongs to: (path, fresh_target).
 
 		One pack answers directly; several open a small chooser, because
 		adding to "whatever file comes first" landed in the wrong one.
+		A project without a Markdown pack is not a dead end: the pack is
+		created from its template (kind 'prompt' or 'song') and attached
+		to the project instead of refusing with "add a Markdown file
+		first". `fresh_target` names the template's example card of a pack
+		created just now - already the card the caller wants, so nothing
+		ever gets appended twice.
 		"""
 		mds = [path for path in self.md_paths if path.suffix.lower() == '.md']
 		if not mds:
-			messagebox.showerror('No Markdown prompt file',
-				'Add a Markdown prompt file to this project first.', parent=self)
-			return None
+			try:
+				path, target = launch.create_prompt_pack(kind=kind)
+			except (SystemExit, OSError, ValueError) as error:
+				messagebox.showerror('Could not create prompt file', str(error), parent=self)
+				return None, None
+			self.reload_prompt_files()
+			self.status(f'created {path.name} - new prompts go there')
+			return path, target
 		if len(mds) == 1:
-			return mds[0]
+			return mds[0], None
 		win = tk.Toplevel(self)
 		win.title('Add prompt to…')
 		win.configure(bg=PANEL)
@@ -2301,41 +2431,53 @@ class App(tk.Tk):
 		win.bind('<Return>', ok)
 		win.grab_set()
 		self.wait_window(win)
-		return chosen[0] if chosen else None
+		return (chosen[0], None) if chosen else (None, None)
 
 	def add_prompt(self):
 		"""The toolbar's '+ prompt': an empty card in the chosen pack."""
-		path = self._pick_prompt_file()
+		path, fresh = self._pick_prompt_file()
 		if path is not None:
-			self.add_prompt_to(path)
+			self.add_prompt_to(path, fresh)
 
 	def add_song_prompt(self):
 		"""Create a Markdown audio card with the dedicated lyrics anchor."""
-		path = self._pick_prompt_file()
+		path, fresh = self._pick_prompt_file(kind='song')
 		if path is None:
 			return None
 		if self.mode == self.GRID:
 			self.toggle_mode()
 		try:
-			category, target = launch.draft_heading(path, stem='song')
-			target = str(Path(target).with_suffix('.opus'))
-			used = {item['target'] for item in core.read_prompts(path)}
-			suffix = 2
-			base = target
-			while target in used:
-				target = f'{Path(base).stem}-{suffix}.opus'
-				suffix += 1
-			launch.append_prompt(path, category, 'New song', target, '', lyrics='')
+			if fresh is None:
+				category, target = launch.draft_heading(path, stem='song')
+				target = str(Path(target).with_suffix('.opus'))
+				used = {item['target'] for item in launch.core.read_prompts(path)}
+				suffix = 2
+				base = target
+				while target in used:
+					target = f'{Path(base).stem}-{suffix}.opus'
+					suffix += 1
+				launch.append_prompt(path, category, 'New song', target, '', lyrics='')
+			else:
+				target = fresh
 		except (SystemExit, OSError, ValueError) as error:
 			messagebox.showerror('Could not add song', str(error), parent=self)
 			return None
 		if not self._reload_jobs():
 			return None
-		return self._reveal_new(path, target,
-			f'added a song prompt to {path.name} - enter a music prompt and lyrics')
+		message = (f'created {path.name} - enter a music prompt and lyrics, '
+			'then "Copy prompt + skill" to improve them with an LLM'
+			if fresh is not None else
+			f'added a song prompt to {path.name} - enter a music prompt and lyrics, '
+			'then "Copy prompt + skill" to improve them with an LLM')
+		return self._reveal_new(path, target, message)
 
-	def add_prompt_to(self, path):
-		"""Append an empty prompt to `path`, reveal it and edit it in place."""
+	def add_prompt_to(self, path, fresh=None):
+		"""Append an empty prompt to `path`, reveal it and edit it in place.
+
+		`fresh` is the example card of a pack created just now: it is
+		already an empty card in that file, so nothing is appended and it
+		is revealed instead.
+		"""
 		if path.suffix.lower() != '.md':
 			messagebox.showinfo('Cannot add here',
 				'New prompts are added to Markdown packs.', parent=self)
@@ -2343,15 +2485,20 @@ class App(tk.Tk):
 		if self.mode == self.GRID:
 			self.toggle_mode()
 		try:
-			category, target = launch.draft_heading(path)
-			launch.append_prompt(path, category, 'New prompt', target, '')
+			if fresh is None:
+				category, target = launch.draft_heading(path)
+				launch.append_prompt(path, category, 'New prompt', target, '')
+			else:
+				target = fresh
 		except (SystemExit, OSError, ValueError) as error:
 			messagebox.showerror('Could not add prompt', str(error), parent=self)
 			return None
 		if not self._reload_jobs():
 			return None
-		return self._reveal_new(path, target,
+		message = (f'created {path.name} - type the prompt text'
+			if fresh is not None else
 			f'added an empty prompt to {path.name} - type its text')
+		return self._reveal_new(path, target, message)
 
 	def _reveal_new(self, path, target, message):
 		"""Reveal the card just appended under `target` and open its editor."""
@@ -2371,10 +2518,12 @@ class App(tk.Tk):
 		"""The selected model's default prompt, appended to the chosen pack.
 
 		With several models checked the first one that has a template in
-		prompt_templates.json wins; the card opens in the inline editor so
-		the starter text can be adjusted before it is kept.
+		prompt_templates.json wins (every bundled workflow has one). When
+		none of the enabled workflows has a template the flow still adds
+		an empty prompt instead of refusing: adding a prompt is never
+		blocked by a missing starter.
 		"""
-		path = self._pick_prompt_file()
+		path, fresh = self._pick_prompt_file()
 		if path is None:
 			return None
 		try:
@@ -2385,24 +2534,31 @@ class App(tk.Tk):
 		selected = [p.stem for p in self.wf_paths if self.wf_enabled(p.name)]
 		choice = next((stem for stem in selected if stem in templates), None)
 		if choice is None:
-			available = ', '.join(templates) or 'none'
-			messagebox.showinfo('No matching template',
-				'Check a workflow with a prompt template first. Available templates: ' + available,
-				parent=self)
-			return None
+			key = self.add_prompt_to(path, fresh)
+			if key is not None:
+				self.status('no template for the enabled workflow(s) - '
+					'added an empty prompt instead')
+			return key
 		if self.mode == self.GRID:
 			self.toggle_mode()
 		try:
-			category, target = launch.draft_heading(path)
-			launch.append_prompt(path, category, f'New {choice} prompt', target,
-				templates[choice], workflow=choice)
+			if fresh is None:
+				category, target = launch.draft_heading(path)
+				launch.append_prompt(path, category, f'New {choice} prompt', target,
+					templates[choice], workflow=choice)
+			else:
+				target = fresh
+				launch.update_prompt(path, fresh, title=f'New {choice} prompt',
+					text=templates[choice], workflow=choice)
 		except (SystemExit, OSError, ValueError) as error:
 			messagebox.showerror('Could not add prompt', str(error), parent=self)
 			return None
 		if not self._reload_jobs():
 			return None
-		return self._reveal_new(path, target,
+		message = (f'created {path.name} with the {choice} template - edit it below'
+			if fresh is not None else
 			f'added the {choice} template to {path.name} - edit it below')
+		return self._reveal_new(path, target, message)
 
 	def edit_prompt(self, key):
 		"""Edit a prompt inside its own card - no separate window."""

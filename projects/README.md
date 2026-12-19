@@ -78,10 +78,12 @@ music style (YuE2) or caption (ACE); lyrics are kept separate:
 - Song cards run only through audio workflows that accept lyrics (YuE2 and ACE
   Music Flash); Stable Audio does not accept this card type, so its lyrics are
   never silently discarded.
-- The Lyrics editor's **Copy song-writing prompt** button copies an LLM
-  instruction containing the current music prompt and source lyrics. Paste the
-  model's `MUSIC PROMPT` back into the prompt field and `FORMATTED LYRICS`
-  back into Lyrics, then queue the song. See
+- Every song card's **Copy prompt + skill** button (card footer, and beside
+  the Lyrics field in the editor) copies one LLM message containing the
+  current music prompt, the source lyrics, and the whole songwriting skill.
+  Paste it to an LLM, then use the editor's **Paste LLM result** to write
+  the answer's `MUSIC PROMPT` and `FORMATTED LYRICS` sections into the
+  fields, and queue the song. See
   [`skills/songwriting/SKILL.md`](../skills/songwriting/SKILL.md).
 
 ## Shipping the renders back to a game repo
@@ -166,13 +168,17 @@ block when available; otherwise that prompt/workflow pair is skipped.
 
 ## Editing prompts in the gallery
 
-The prompt list toolbar can append a prompt to the first Markdown pack in the
-project, or create one from a model template. Templates are kept separately in
-`prompt_templates.json`, keyed by workflow stem; the bundled
-`ideogram_4.6` starter is JSON-shaped and is written as a `*For:*` block. If
-several checked workflows have templates, the first matching workflow in the
-workflow list is used. Add a template by adding its stem and prompt text to the
-JSON file.
+The prompt list toolbar appends a prompt to the chosen Markdown pack — and a
+project without one is not a dead end: **+ prompt**, **+ song** and
+**+ from template** create the pack from [`templates/`](../templates/)
+(`prompts.md`, or `song.md` for **+ song**) and attach it to the project JSON,
+so adding a prompt never requires creating a file first. **+ from template**
+uses the selected model's starter from `prompt_templates.json`, keyed by
+workflow stem; every bundled workflow ships one, and the JSON-shaped
+`ideogram_4.6` starter is written as a `*For:*` block. If several checked
+workflows have templates, the first matching workflow in the workflow list is
+used; when none of them has one, an empty prompt is added instead of a refusal.
+Add a template by adding its stem and prompt text to the JSON file.
 
 Each card's **Edit prompt** opens an editor for its fallback or model-specific
 block. The up/down buttons reorder complete entries within their prompt file

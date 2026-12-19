@@ -248,9 +248,21 @@ def find_prompt_mds():
 	return paths
 
 
+def existing_prompt_files():
+	"""The project's prompt packs that are present on disk.
+
+	A project JSON can name a pack that was deleted (or never created);
+	listing only the files that exist keeps the gallery, the batch and
+	attach_prompt_files() working instead of failing on the first
+	missing path. The add-prompt flow recreates a missing Markdown pack
+	from its template rather than asking for a file first.
+	"""
+	return [path for path in find_prompt_mds() if path.exists()]
+
+
 def attach_prompt_files(paths):
 	"""Validate the combined project before writing links to the chosen packs."""
-	current = find_prompt_mds()
+	current = existing_prompt_files()
 	known = set(p.resolve() for p in current)
 	added = []
 	for path in map(Path, paths):
@@ -275,6 +287,80 @@ def attach_prompt_files(paths):
 	use_project(PROJECT_PATH)
 	return len(added)
 
+
+
+PROMPT_PACK_TEMPLATES = HERE / 'templates'
+_PACK_FALLBACK = {
+	'prompt': '# Prompt pack\n\n### 1 · drafts · New prompt → `new.png`\n',
+	'song': '# Song pack\n\n### 1 · drafts · New song → `new.opus`\n*Lyrics:*\n',
+}
+
+
+def prompt_pack_template(kind='prompt'):
+	"""The Markdown skeleton a fresh prompt pack is written from."""
+	if kind not in _PACK_FALLBACK:
+		raise SystemExit(f'unknown prompt pack template {kind!r}')
+	path = PROMPT_PACK_TEMPLATES / ('song.md' if kind == 'song' else 'prompts.md')
+	try:
+		return path.read_text(encoding='utf-8')
+	except OSError:
+		return _PACK_FALLBACK[kind]   # a trimmed checkout still gets a valid pack
+
+
+def create_prompt_pack(path=None, kind='prompt'):
+	"""Create a Markdown prompt pack from its template and list it.
+
+	This is what the gallery's "+ prompt", "+ song" and "+ from template"
+	do when the project has no Markdown pack: the pack is created instead
+	of refusing with "add a Markdown file first". Unless the project JSON
+	already names it, the new file is appended to the project's `prompts`;
+	a listed-but-missing pack is recreated where the project already
+	points, so its JSON stays true.
+
+	Returns (path, target): the pack and the template's example card
+	inside it - the card a calling "add prompt" flow reveals instead of
+	appending a second one.
+	"""
+	base = Path(BASE)
+	listed = [base / entry for entry in CONFIG.get('prompts', [])]
+	if path is None:
+		path = next((p for p in listed
+			if p.suffix.lower() == '.md' and not p.exists()), None)
+	if path is None:
+		taken = {p.stem.casefold() for p in existing_prompt_files()}
+		taken.update(p.stem.casefold() for p in listed)
+		candidate, suffix = base / 'prompts.md', 2
+		while candidate.exists() or candidate.stem.casefold() in taken:
+			candidate = base / f'prompts-{suffix}.md'
+			suffix += 1
+		path = candidate
+	path = Path(path)
+	if path.exists():
+		raise SystemExit(f'{path} already exists')
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(prompt_pack_template(kind), encoding='utf-8')
+	try:
+		items = core.read_prompts(path)
+	except BaseException:
+		path.unlink()   # a broken template must not leave a broken pack
+		raise
+	if path.resolve() not in {entry.resolve() for entry in listed}:
+		# keep every entry the project already lists (even one that is
+		# temporarily gone) and any auto-detected pack, then add ours
+		packs = list(listed)
+		known = {entry.resolve() for entry in packs}
+		packs.extend(entry for entry in existing_prompt_files()
+			if entry.resolve() not in known)
+		packs.append(path)
+		config = dict(CONFIG, prompts=[
+			os.path.relpath(entry, BASE) if entry.drive == BASE.drive else str(entry)
+			for entry in packs])
+		temporary = PROJECT_PATH.with_suffix('.json.tmp')
+		temporary.write_text(json.dumps(config, ensure_ascii=False, indent='\t') + '\n',
+			encoding='utf-8')
+		temporary.replace(PROJECT_PATH)
+		use_project(PROJECT_PATH)
+	return path, items[0]['target']
 
 
 def prompt_templates(path=None):
@@ -527,6 +613,337 @@ def update_prompt(path, old_target, category=None, title=None, target=None,
 		raise
 
 
+def lyrics_update(job, value):
+	"""What the editor's lyrics field writes for `job`, or None to skip.
+
+	An untouched (empty) field never adds the *Lyrics:* anchor: only real
+	lyrics, or a card that is already a song, change the anchor - so
+	saving an instrumental or image card cannot silently convert it into
+	a song that only the vocal workflows accept.
+	"""
+	if value is None:
+		return None
+	value = str(value).strip()
+	if value or job.get('song'):
+		return value
+	return None
+
+# --------------------------------------------------- LLM song-writing round trip
+SONG_SKILL_FILE = HERE / 'skills' / 'songwriting' / 'SKILL.md'
+
+_SONG_SKILL_FALLBACK = (
+	'Improve the music prompt into one coherent sound: genre, vocal character '
+	'and language, groove, defining instruments, mood and energy arc, '
+	'arrangement, and production. Format the lyrics with section tags such as '
+	'[Verse 1] and [Chorus], one sung phrase per line, keeping the supplied '
+	'words and never inventing verses.')
+
+
+SKILLS_DIR = HERE / 'skills'
+
+_GENERIC_PROMPT_SKILL_FALLBACK = (
+	'Improve the prompt into a precise, concrete description for its generation '
+	'model: keep the subject, any exact on-image text, names, and facts the '
+	'writer supplied; make composition, framing, light, materials, mood, and '
+	'style explicit; remove contradictions and vague filler, and do not invent '
+	'new subjects.')
+
+_GENERIC_MUSIC_SKILL_FALLBACK = (
+	'Improve the music prompt into one coherent sound: genre, groove or tempo, '
+	'defining instruments, mood and energy arc, arrangement, and production. '
+	'Avoid contradictory cues and reference-artist names.')
+
+
+def _strip_skill_front_matter(text):
+	"""A skill body without its YAML front matter (`--- name: … ---`)."""
+	front = re.match(r'^---[ \t]*\n.*?\n---[ \t]*(?:\n|$)', text, re.S)
+	return (text[front.end():] if front else text).strip()
+
+
+def song_skill_text(path=None):
+	"""The songwriting skill body, ready to paste into an LLM message.
+
+	The YAML front matter (`--- name: … ---`) is metadata for skill
+	agents, not instructions for the reader, so it is dropped. A trimmed
+	checkout without the file still gets a short usable summary instead
+	of failing the copy.
+	"""
+	try:
+		text = Path(path or SONG_SKILL_FILE).read_text(encoding='utf-8')
+	except OSError:
+		return _SONG_SKILL_FALLBACK
+	return _strip_skill_front_matter(text) or _SONG_SKILL_FALLBACK
+
+
+def skill_text(name):
+	"""The body of `skills/<name>/SKILL.md`, or '' when there is no file."""
+	try:
+		text = (SKILLS_DIR / str(name) / 'SKILL.md').read_text(encoding='utf-8')
+	except OSError:
+		return ''
+	return _strip_skill_front_matter(text)
+
+
+def skill_names_for(value):
+	"""Skill directory names related to one workflow stem or music adapter.
+
+	Matching is by the tokens the bundled stems/adapters actually carry
+	(`image_moss_image_seamless_t2i`, `yue2`, …), so a video graph whose
+	name merely mentions a vendor (MiniMax Pika) does not pull in the
+	still-image skill for a different MiniMax graph.
+	"""
+	key = str(value or '').lower().replace('_', '-')
+	names = []
+	if 'stable-audio' in key:
+		names.append('stable-audio-3')
+	elif 'ace-music-flash' in key or key == 'ace':
+		names.append('ace-music-flash')
+	elif 'yue2' in key:
+		names.append('yue2-music')
+	elif 'krea2' in key:
+		names.append('krea2-image')
+	elif 'qwen' in key:
+		names.append('qwen-image-2-1')
+	elif 'moss' in key:
+		names.append('moss-image')
+	elif 'minimax-h3' in key:
+		names.append('minimax-h3-image')
+	elif 'sensenova' in key:
+		names.append('sensenova-u1-6')
+	elif 'ernie' in key:
+		names.append('ernie-image')
+	if 'seamless' in key and 'seamless-textures' not in names:
+		names.append('seamless-textures')
+	return names
+
+
+def skills_for_job(job, workflow=None, song=False):
+	"""Ordered, unique skill dirs related to a card (or one of its blocks).
+
+	A song gets the focused songwriting skill - plus the named vocal
+	model's skill when a specific block/workflow is being improved - and
+	never the instrumental/SFX skills. An instrumental audio card gets
+	its model(s)' skills. Any other card gets the skills of its *For:*
+	blocks / model prompts / preferred workflows; a card with no model
+	hint at all gets none here and the caller falls back to generic
+	prompt guidance, so "Copy prompt + skill" still copies something
+	useful instead of refusing.
+	"""
+	job = job or {}
+	names = []
+
+	def add(value):
+		for name in skill_names_for(value):
+			if name not in names:
+				names.append(name)
+
+	def add_name(name):
+		if name not in names:
+			names.append(name)
+
+	if song:
+		add_name('songwriting')
+		if workflow:
+			add(workflow)
+		return names
+	if workflow:
+		add(workflow)
+		return names
+	if job.get('media') == 'audio':
+		for adapter in job.get('model_prompts', {}):
+			add(adapter)
+		if job.get('adapter') and job['adapter'] != 'music-pack':
+			add(job['adapter'])
+		if not names:
+			for stem in core.preferred_workflows(job):
+				add(stem)
+		return names
+	for stem in job.get('workflow_prompts', {}):
+		add(stem)
+	for adapter in job.get('model_prompts', {}):
+		add(adapter)
+	if not names:
+		for stem in core.preferred_workflows(job):
+			add(stem)
+	return names
+
+
+_SONG_INTRO = (
+	'Improve this song for an AI music model: follow the songwriting skill '
+	'below, improve the music prompt, and format the supplied lyrics. '
+	"Preserve the writer's meaning, language, and distinctive wording - "
+	'do not invent new verses.')
+
+_SONG_RETURN = (
+	'Return exactly two sections with no other commentary:\n\n'
+	'MUSIC PROMPT\n<the improved music prompt>\n\n'
+	'FORMATTED LYRICS\n<section-tagged lyrics, supplied words kept>\n\n'
+	'If no lyrics were supplied, return only the MUSIC PROMPT section. '
+	'Paste MUSIC PROMPT into the prompt field and FORMATTED LYRICS into '
+	'the lyrics field of the gallery, then save.')
+
+
+def _llm_message(intro, skill_blocks, prompt_label, prompt_text,
+		lyrics_text=None, return_block=''):
+	"""Assemble one paste-ready LLM message (see job_llm_prompt)."""
+	parts = [intro, '\n\n']
+	for title, body in skill_blocks:
+		parts.append(f'{title}\n{body}\n\n')
+	parts.append(f'{prompt_label}\n{str(prompt_text or "").strip() or "(empty)"}\n\n')
+	if lyrics_text is not None:
+		parts.append(f'SOURCE LYRICS\n{str(lyrics_text or "").strip() or "(none supplied)"}\n\n')
+	parts.append(return_block)
+	return ''.join(parts)
+
+
+def _skill_blocks(names, fallback_title, fallback_body):
+	blocks = []
+	for name in names:
+		body = skill_text(name)
+		if body:
+			blocks.append((f'{name.upper()} SKILL', body))
+	return blocks or [(fallback_title, fallback_body)]
+
+
+def song_llm_prompt(music_prompt='', lyrics='', scope=None):
+	"""One paste-ready message: the songwriting skill plus the current fields.
+
+	The gallery's "Copy prompt + skill" button puts this on the clipboard;
+	the answer is meant to come back as the two labeled sections that
+	split_song_answer() drops straight into the editor's fields.
+	"""
+	where = '' if not scope or scope == 'Fallback' else f' (block "{scope}")'
+	return _llm_message(
+		_SONG_INTRO, [('SONGWRITING SKILL', song_skill_text())],
+		f'CURRENT MUSIC PROMPT{where}', music_prompt,
+		lyrics_text=str(lyrics or ''), return_block=_SONG_RETURN)
+
+
+def job_llm_prompt(job=None, text=None, lyrics=None, workflow=None, scope=None):
+	"""Copy prompt + skill message for any card: song, music, image, video.
+
+	`job` is a parsed prompt (gallery/job dict); `text` defaults to the
+	job's caption for `workflow` (or overall), so the editor passes its
+	unsaved field values and the card footer passes nothing. `lyrics`
+	left as None resolves from the job; pass a string (even empty) from
+	an editor lyrics field to mark an audio-target card as a song being
+	written. `workflow`/`scope` name one *For:* block being edited, in
+	which case only that model's skill(s) are included (plus songwriting
+	for a song). The answer is meant to come back with the labeled
+	sections split_llm_answer() reads: MUSIC PROMPT + FORMATTED LYRICS
+	for a song, MUSIC PROMPT for instrumental audio, PROMPT otherwise.
+	"""
+	job = dict(job or {})
+	if workflow is None and scope and scope != 'Fallback':
+		workflow = scope
+	if text is None:
+		text = caption_for(job, workflow) or job.get('caption') or ''
+	text = str(text or '').strip()
+	explicit_lyrics = lyrics is not None
+	if lyrics is None:
+		lyrics = str(job.get('lyrics') or '')
+	lyrics = str(lyrics or '').strip()
+	target_suffix = Path(str(job.get('target', ''))).suffix.lower()
+	is_audio = job.get('media') == 'audio' or target_suffix in core.music.AUDIO_EXTS
+	is_song = bool(job.get('song')) or bool(lyrics) or (explicit_lyrics and is_audio)
+	where = '' if not workflow or workflow == 'Fallback' else f' (block "{workflow}")'
+	names = skills_for_job(job, workflow=workflow, song=is_song)
+	if is_song:
+		blocks = [('SONGWRITING SKILL', song_skill_text())]
+		for name in names:
+			if name != 'songwriting':
+				body = skill_text(name)
+				if body:
+					blocks.append((f'{name.upper()} SKILL', body))
+		return _llm_message(
+			_SONG_INTRO, blocks, f'CURRENT MUSIC PROMPT{where}', text,
+			lyrics_text=lyrics, return_block=_SONG_RETURN)
+	if is_audio:
+		return _llm_message(
+			'Improve this instrumental music or sound prompt for an AI music '
+			'model: follow the skill(s) below and return an improved prompt '
+			'with no lyrics - this card has no sung words.\n\n',
+			_skill_blocks(names, 'MUSIC SKILL', _GENERIC_MUSIC_SKILL_FALLBACK),
+			f'CURRENT MUSIC PROMPT{where}', text,
+			return_block=(
+				'Return exactly one section with no other commentary:\n\n'
+				'MUSIC PROMPT\n<the improved music prompt>\n\n'
+				'Paste MUSIC PROMPT into the prompt field of the gallery, then save.'))
+	return _llm_message(
+		'Improve this generation prompt for its AI model: follow the '
+		'skill(s) below and return an improved prompt. Keep the supplied '
+		'subject, facts, names, and any exact on-image text; make the '
+		'description concrete and free of contradictions.\n\n',
+		_skill_blocks(names, 'PROMPT SKILL', _GENERIC_PROMPT_SKILL_FALLBACK),
+		f'CURRENT PROMPT{where}', text,
+		return_block=(
+			'Return exactly one section with no other commentary:\n\n'
+			'PROMPT\n<the improved prompt>\n\n'
+			'Paste PROMPT into the prompt field of the gallery, then save.'))
+
+
+# a section marker line: "MUSIC PROMPT", "**FORMATTED LYRICS:**", "## 2. PROMPT"
+_SONG_SECTION = re.compile(
+	r'^[ \t]*(?:(?:#{1,6}|[*_>\-]+|[0-9]+[.)])[ \t]*)*'
+	r'(MUSIC PROMPT|FORMATTED LYRICS|IMPROVED PROMPT|PROMPT|LYRICS)\b[ \t]*(?P<rest>.*)$',
+	re.I | re.M)
+
+
+def _song_section_body(rest, chunk):
+	"""The text of one section: the marker line's tail plus its lines."""
+	if re.fullmatch(r'[:*\s_#]*', rest or ''):
+		rest = ''
+	else:                       # inline marker text: drop its markup run
+		rest = re.sub(r'^[:*\s_#]+', '', rest)
+	body = (rest + chunk).strip()
+	if body.startswith('```'):
+		newline = body.find('\n')
+		body = body[newline + 1:] if newline != -1 else ''
+	body = body.strip()
+	if body.endswith('```'):
+		body = body[:-3].strip()
+	return body
+
+
+def split_llm_answer(text):
+	"""Recover (prompt, lyrics) from an LLM answer to job_llm_prompt().
+
+	Prompt sections are headed MUSIC PROMPT, IMPROVED PROMPT, or PROMPT;
+	lyrics sections FORMATTED LYRICS or LYRICS. Either value is None when
+	its section is missing or empty, so the caller only overwrites a
+	field the answer actually carries; both are None when no marker line
+	exists at all. The copied instruction itself (its skill block plus
+	CURRENT … PROMPT / SOURCE LYRICS headers and return-format example)
+	is rejected: it would otherwise parse as a fake answer.
+	"""
+	text = str(text or '')
+	if 'SONGWRITING SKILL' in text and 'SOURCE LYRICS' in text:
+		return None, None
+	if 'Return exactly' in text and (
+			'CURRENT PROMPT' in text or 'CURRENT MUSIC PROMPT' in text):
+		return None, None
+	matches = list(_SONG_SECTION.finditer(text))
+	prompt = lyrics = None
+	for index, match in enumerate(matches):
+		end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+		body = _song_section_body(match.group('rest'), text[match.end():end])
+		if not body:
+			continue
+		if match.group(1).upper() in ('MUSIC PROMPT', 'IMPROVED PROMPT', 'PROMPT'):
+			if prompt is None:
+				prompt = body
+			elif lyrics is None:
+				lyrics = body
+		elif lyrics is None:
+			lyrics = body
+	return prompt, lyrics
+
+
+def split_song_answer(text):
+	"""split_llm_answer() under its original song-round-trip name."""
+	return split_llm_answer(text)
+
+
 def reorder_prompt(path, target, delta):
 	"""Move one whole prompt entry up/down within its Markdown file."""
 	path = Path(path)
@@ -604,9 +1021,17 @@ def audio_owners(jobs):
 	for key, job in jobs.items():
 		if job.get('media') != 'audio':
 			continue
-		adapters = tuple(job.get('model_prompts', {})) or ('stable-audio', 'yue2', 'ace-music-flash')
+		sample = job.get('sample_id') or Path(job.get('target', '')).stem
+		if not sample:
+			continue
+		adapters = tuple(job.get('model_prompts', {}))
+		if not adapters and job.get('song'):
+			# a Markdown song can only render through a vocal workflow, so
+			# a Stable Audio take never maps back to it
+			adapters = ('yue2', 'ace-music-flash')
+		adapters = adapters or ('stable-audio', 'yue2', 'ace-music-flash')
 		for adapter in adapters:
-			owners[(adapter, job['type'], job['sample_id'])] = key
+			owners[(adapter, job.get('type'), sample)] = key
 	return owners
 
 
@@ -659,7 +1084,7 @@ def parse_prompts(path):
 			if item.get('media') == 'audio' and not item.get('genre_id'):
 				job.setdefault('sample_id', target.stem)
 				job['source_target'] = item['target']
-			if item.get('media') == 'audio' and item.get('genre_id'):
+			if item.get('media') == 'audio' and item.get('genre_id') and item.get('adapter'):
 				model = item['adapter']
 				prompt = {key: item[key] for key in ('text', 'style', 'caption', 'lyrics', 'seconds', 'duration', 'steps') if key in item}
 				key = (item['genre_id'], item.get('type'), item['sample_id'])
@@ -803,7 +1228,7 @@ def main():
 	server = app.get('server', DEFAULT_SERVER)
 	core.manifest_path = OUTPUT_DIR / core.MANIFEST_NAME
 	core.WORKFLOWS = core.discover_workflows(BASE / CONFIG['workflows'])
-	parsed = {path: parse_prompts(path) for path in find_prompt_mds()}
+	parsed = {path: parse_prompts(path) for path in existing_prompt_files()}
 	core.validate_item_ids(job for jobs in parsed.values() for job in jobs)
 	queued = matched = 0
 	for workflow in find_workflows():

@@ -307,10 +307,18 @@ def validate_item_ids(items):
 	audio = set()
 	for item in items:
 		if item.get('media') == 'audio':
-			key = (item['adapter'], item['type'], item['sample_id'])
-			if key in audio:
-				raise SystemExit(f'duplicate audio sample: {key[1]}/{key[2]}')
-			audio.add(key)
+			# Only music-pack rows carry a single `adapter`. A Markdown song
+			# card deliberately has none: it renders through either vocal
+			# workflow (YuE2 or ACE), so its identity is type + sample. The
+			# sample falls back to the target stem (what read_prompts sets)
+			# rather than raising KeyError on a card the gallery just made.
+			sample = item.get('sample_id') or Path(item.get('target', '')).stem or None
+			key = (item.get('adapter'), item.get('type'), sample)
+			if sample is not None:
+				if key in audio:
+					raise SystemExit(
+						f'duplicate audio sample: {key[0] or "song"}/{key[1]}/{key[2]}')
+				audio.add(key)
 		identity = item.get('item_id')
 		if identity:
 			if identity in seen:
